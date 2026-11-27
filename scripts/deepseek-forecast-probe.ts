@@ -32,6 +32,10 @@
  *   bun run scripts/deepseek-forecast-probe.ts run <paths|judgmental> <2026|2022>
  *   bun run scripts/deepseek-forecast-probe.ts score
  *   bun run scripts/deepseek-forecast-probe.ts blend
+ *
+ * Another model: set PROBE_MODEL (answers go to .cramer-short/deepseek-probe/<model>/; score and blend read that
+ * model's answers). The two 2026 runs (paths, judgmental) are about 280 calls; reasoning "max" is sent only to
+ * DeepSeek v4.1 Flash (src/model/llm.ts), other models use their default.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -40,7 +44,9 @@ import { callLlm } from '../src/model/llm.js';
 import { btcLiveCell } from '../src/tools/finance/backtest/live-config-benchmark.js';
 import { walkForward } from '../src/tools/finance/backtest/walk-forward.js';
 
-const MODEL = 'ollama:deepseek-v4.1-flash:cloud';
+const DEFAULT_MODEL = 'ollama:deepseek-v4.1-flash:cloud';
+/** Any provider-prefixed model id (src/providers.ts), e.g. to check a new model before trusting it with numbers. */
+const MODEL = process.env.PROBE_MODEL ?? DEFAULT_MODEL;
 const H = 7;
 const LOOKBACK = 90;
 const CONCURRENCY = 4;
@@ -48,7 +54,9 @@ const WINDOWS = { '2026': ['2026-07-01', '2026-11-18'], '2022': ['2022-07-01', '
 type Window = keyof typeof WINDOWS;
 type Probe = 'paths' | 'judgmental';
 const FIXTURES = join(import.meta.dir, '..', 'src/tools/finance/fixtures');
-const OUT = join(process.cwd(), '.cramer-short', 'deepseek-probe');
+const ROOT = join(process.cwd(), '.cramer-short', 'deepseek-probe');
+/** Answers per model, so one model's cached answers never count as done for another; the default keeps ROOT. */
+const OUT = MODEL === DEFAULT_MODEL ? ROOT : join(ROOT, MODEL.replace(/[^\w.-]+/g, '_'));
 const MP = join(process.cwd(), '.cramer-short', 'mp-calibration');
 const SEAM = '2026-01-01';
 const LEVELS = [0.9, 0.95, 0.99]; // the shipped ranges shown in the judgmental prompt
@@ -166,7 +174,7 @@ async function run(probe: Probe, window: Window) {
 
 /** Markov alone for the 2022 hindsight window (the saved rows start in 2024). */
 async function markov2022(): Promise<MarkovRow[]> {
-  const cacheFile = join(OUT, 'markov-model-2022-dist.json');
+  const cacheFile = join(ROOT, 'markov-model-2022-dist.json');
   if (existsSync(cacheFile)) return JSON.parse(readFileSync(cacheFile, 'utf-8'));
   const c = await loadCloses();
   const end = c.dates.findIndex((d) => d > '2022-12-10');
@@ -181,7 +189,7 @@ async function markov2022(): Promise<MarkovRow[]> {
     lo: [s.central90CiLower!, s.central95CiLower!, s.central99CiLower!], hi: [s.central90CiUpper!, s.central95CiUpper!, s.central99CiUpper!],
     dist: (s.forecastDistribution ?? []).map((pt) => [pt.price, pt.probability] as [number, number]),
   }));
-  mkdirSync(OUT, { recursive: true });
+  mkdirSync(ROOT, { recursive: true });
   await Bun.write(cacheFile, JSON.stringify(rows));
   return rows;
 }
