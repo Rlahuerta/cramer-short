@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { routeCommand, type IndexHandlers } from './index-routing.js';
+import { routeCommand, withDeadline, type IndexHandlers } from './index-routing.js';
 
 function makeHandlers(): { calls: Record<string, string[][]>; handlers: IndexHandlers } {
   const calls: Record<string, string[][]> = { schedule: [], lab: [], replayLabel: [], cli: [] };
@@ -48,5 +48,21 @@ describe('index argv routing', () => {
     await routeCommand(['bun', 'src/index.tsx'], handlers);
     expect(calls.cli).toEqual([[]]);
     expect(calls.replayLabel).toEqual([]);
+  });
+});
+
+describe('withDeadline', () => {
+  it('gives up on work that never settles, so shutdown can still exit', async () => {
+    const started = Date.now();
+    expect(await withDeadline(new Promise(() => {}), 20)).toBe('timeout');
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it('returns the work result when it settles in time', async () => {
+    expect(await withDeadline(Promise.resolve('closed'), 1_000)).toBe('closed');
+  });
+
+  it('passes a failure through for the caller to log', async () => {
+    await expect(withDeadline(Promise.reject(new Error('close failed')), 1_000)).rejects.toThrow('close failed');
   });
 });

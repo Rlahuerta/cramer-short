@@ -149,4 +149,47 @@ describe('crypto tool Binance fallbacks', () => {
 
     expect(new URL(klinesUrl).searchParams.get('interval')).toBe(binanceInterval);
   });
+
+  it.each([
+    ['day', 3, '3d'],
+    ['minute', 15, '15m'],
+    ['minute', 60, '1h'],
+    ['minute', 240, '4h'],
+  ] as const)('requests %s x%d bars as Binance native %s klines', async (interval, multiplier, binanceInterval) => {
+    let klinesUrl = '';
+    globalThis.fetch = (mock(async (input: RequestInfo | URL) => {
+      klinesUrl = String(input);
+      return Response.json([
+        [1609459200000, '42000', '42500', '41800', '42300', '10000', 1609545599999, '0', 0, '0', '0', '0'],
+      ]);
+    }) as unknown) as typeof fetch;
+
+    const parsed = JSON.parse(await getCryptoPrices.invoke({
+      ticker: 'BTC-USD',
+      interval,
+      interval_multiplier: multiplier,
+      start_date: '2021-01-01',
+      end_date: '2021-01-01',
+    }));
+
+    expect(new URL(klinesUrl).searchParams.get('interval')).toBe(binanceInterval);
+    // Intraday bars keep their time of day.
+    expect(parsed.data[0].date).toBe(interval === 'minute' ? '2021-01-01T00:00:00.000Z' : '2021-01-01');
+  });
+
+  it('builds 2-day bars from daily klines, keeping every 2nd close dated by its own bar', async () => {
+    stubDailyKlines();
+
+    const parsed = JSON.parse(await getCryptoPrices.invoke({
+      ticker: 'BTC-USD',
+      interval: 'day',
+      interval_multiplier: 2,
+      start_date: '2024-01-01',
+      end_date: '2024-01-10',
+    }));
+
+    const day = (d: number) => ({ date: `2024-01-${String(d).padStart(2, '0')}`, close: Date.UTC(2024, 0, d) / 86_400_000 });
+    // Anchored on the newest bar, so the latest close is always in the series.
+    expect(parsed.data).toEqual([day(2), day(4), day(6), day(8), day(10)]);
+  });
 });

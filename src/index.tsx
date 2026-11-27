@@ -5,7 +5,7 @@ import { runForecastLabCommand } from './cli-forecast-lab.js';
 import { runReplayLabelCommand } from './cli-replay-label.js';
 import { runScheduleCommand } from './cli-schedule.js';
 import { closeBrowser } from './tools/browser/index.js';
-import { routeCommand } from './index-routing.js';
+import { routeCommand, withDeadline } from './index-routing.js';
 import { logError } from './utils/error-logger.js';
 
 // Load environment variables
@@ -19,7 +19,9 @@ async function shutdown(code = 0): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   try {
-    await closeBrowser();
+    if (await withDeadline(closeBrowser(), 5_000) === 'timeout') {
+      logError({ type: 'system_error', message: 'Browser cleanup timed out after 5 s', context: 'shutdown' });
+    }
   } catch (err) {
     // best-effort cleanup; log but don't block shutdown
     logError({ type: 'system_error', message: `Browser cleanup failed: ${err}`, context: 'shutdown' });

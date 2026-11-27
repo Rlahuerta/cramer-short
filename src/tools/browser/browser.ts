@@ -194,6 +194,19 @@ interface SnapshotForAIResult {
   full?: string;
 }
 
+/**
+ * Visible window in the interactive TUI; headless when stdout is not a TTY (scheduled jobs,
+ * pipes), so nothing pops up on the desktop. CRAMER_BROWSER_HEADLESS=0/1 overrides.
+ */
+export function browserHeadless(
+  env: Record<string, string | undefined> = process.env,
+  stdoutIsTTY: boolean = process.stdout.isTTY === true,
+): boolean {
+  if (env.CRAMER_BROWSER_HEADLESS === '1') return true;
+  if (env.CRAMER_BROWSER_HEADLESS === '0') return false;
+  return !stdoutIsTTY;
+}
+
 /** Owns browser/page/ref state for a browser tool instance. */
 class PlaywrightBrowserRuntime implements BrowserRuntime {
   private browser: BrowserLike | null = null;
@@ -350,7 +363,7 @@ class PlaywrightBrowserRuntime implements BrowserRuntime {
       // All browser traffic (incl. WebSockets) is pinned through the SSRF guard proxy.
       this.proxy ??= await startGuardProxy();
       const proxy = { server: this.proxy.server };
-      this.browser = await withAbort(() => this.launchBrowser({ headless: false, proxy }), signal);
+      this.browser = await withAbort(() => this.launchBrowser({ headless: browserHeadless(), proxy }), signal);
     }
     const activeBrowser = this.browser;
     if (!this.page) {

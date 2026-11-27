@@ -10,11 +10,12 @@ import {
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-function makeSampleAtomXml(entries: Array<{ url: string; date: string; title: string }>): string {
+function makeSampleAtomXml(entries: Array<{ url: string; date: string; title: string; items?: string }>): string {
   const entryXml = entries
     .map(
       (e) => `
     <entry>
+      ${e.items ? `<content type="text/xml"><items-desc>${e.items}</items-desc></content>` : ''}
       <title type="text">${e.title}</title>
       <link rel="alternate" type="text/html" href="${e.url}" />
       <updated>${e.date}</updated>
@@ -291,8 +292,8 @@ describe('getEarningsTranscript quarter selection', () => {
   const originalTavilyKey = process.env.TAVILY_API_KEY;
   let requests: string[];
 
-  /** Serve an EDGAR 8-K feed whose filings are dated `dates`, newest first. */
-  function mockEdgar(dates: string[]): void {
+  /** Serve an EDGAR 8-K feed whose filings are dated `dates`, newest first, with optional `items` per date. */
+  function mockEdgar(dates: string[], items: Record<string, string> = {}): void {
     requests = [];
     const dir = (date: string) =>
       `https://www.sec.gov/Archives/edgar/data/320193/${date.replace(/-/g, '')}`;
@@ -301,7 +302,7 @@ describe('getEarningsTranscript quarter selection', () => {
       requests.push(urlStr);
       if (urlStr.includes('output=atom')) {
         const xml = makeSampleAtomXml(
-          dates.map((date) => ({ url: `${dir(date)}/${date}-index.htm`, date: `${date}T16:30:00-04:00`, title: `8-K ${date}` })),
+          dates.map((date) => ({ url: `${dir(date)}/${date}-index.htm`, date: `${date}T16:30:00-04:00`, title: `8-K ${date}`, items: items[date] })),
         );
         return new Response(xml, { status: 200 });
       }
@@ -367,6 +368,27 @@ describe('getEarningsTranscript quarter selection', () => {
     for (const [, init] of calls) {
       expect(init?.signal).toBeInstanceOf(AbortSignal);
     }
+  });
+
+  it('takes the newest earnings release (Item 2.02), not a newer 8-K about something else', async () => {
+    mockEdgar(['2025-11-05', '2025-10-30', '2025-07-31'], {
+      '2025-11-05': 'items 8.01 and 9.01',
+      '2025-10-30': 'items 2.02 and 9.01',
+      '2025-07-31': 'items 2.02 and 9.01',
+    });
+    expect((await invoke()).filingDate).toBe('2025-10-30');
+  });
+
+  it('prefers the Item 2.02 filing within the requested quarter window', async () => {
+    mockEdgar(['2025-11-05', '2025-10-30'], { '2025-11-05': 'item 5.02', '2025-10-30': 'items 2.02 and 9.01' });
+    const data = await invoke('Q3 2025');
+    expect(data.filingDate).toBe('2025-10-30');
+    expect(data.inferredQuarter).toBe('Q3 2025');
+  });
+
+  it('falls back to the newest 8-K in the window when none is an Item 2.02 release', async () => {
+    mockEdgar(['2025-11-05', '2025-10-30'], { '2025-11-05': 'item 5.02', '2025-10-30': 'items 8.01 and 9.01' });
+    expect((await invoke('Q3 2025')).filingDate).toBe('2025-11-05');
   });
 
   it('returns a clear error for a quarter it cannot parse', async () => {

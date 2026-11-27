@@ -4,7 +4,7 @@
  * Source: docs/polymarket-prediction-improvements-research-2026-07.md §11.2
  *
  * Pure helpers under test:
- *   - pruneSnapshots(records, n=3)        keep top-N most recent per marketId
+ *   - pruneSnapshots(records, nowMs)      drop records older than 7 days
  *   - buildSnapshotIndex(records)         Map<marketId, sorted records>
  *   - parseSnapshotLine                   accepts optional bid/ask fields
  *   - createSnapshotRecord                accepts optional bid/ask
@@ -40,52 +40,21 @@ function makeRecord(
 }
 
 describe('pruneSnapshots', () => {
-  it('keeps top-N most recent per marketId (default N=3)', () => {
-    const records: PolymarketSnapshotRecord[] = [
-      makeRecord('A', 1),
-      makeRecord('A', 2),
-      makeRecord('A', 3),
-      makeRecord('A', 4),
-      makeRecord('A', 5),
-      makeRecord('B', 1),
-      makeRecord('B', 2),
-    ];
-    const pruned = pruneSnapshots(records);
-    const aRecords = pruned.filter((r) => r.marketId === 'A');
-    expect(aRecords).toHaveLength(3);
-    // Should be the 3 most-recent (offset 3, 4, 5)
-    const offsets = aRecords.map((r) => new Date(r.capturedAt).getUTCSeconds()).sort();
-    expect(offsets).toEqual([3, 4, 5]);
+  const NOW = Date.UTC(2026, 0, 10);
+  const hoursAgo = (h: number) => makeRecord('A', new Date(NOW - h * 3_600_000).toISOString());
 
-    const bRecords = pruned.filter((r) => r.marketId === 'B');
-    expect(bRecords).toHaveLength(2);
+  it('drops records older than 7 days and keeps the 24-48h persistence window', () => {
+    const pruned = pruneSnapshots([hoursAgo(8 * 24), hoursAgo(30), hoursAgo(1)], NOW);
+    expect(pruned.map((r) => r.capturedAt)).toEqual([hoursAgo(30).capturedAt, hoursAgo(1).capturedAt]);
   });
 
-  it('respects custom N', () => {
-    const records = [
-      makeRecord('A', 1),
-      makeRecord('A', 2),
-      makeRecord('A', 3),
-      makeRecord('A', 4),
-    ];
-    const pruned = pruneSnapshots(records, 2);
-    expect(pruned).toHaveLength(2);
-    const offsets = pruned.map((r) => new Date(r.capturedAt).getUTCSeconds()).sort();
-    expect(offsets).toEqual([3, 4]);
-  });
-
-  it('handles empty input', () => {
-    expect(pruneSnapshots([])).toEqual([]);
+  it('keeps every recent record of a market, not just the newest few', () => {
+    const records = [1, 2, 3, 4, 5].map(hoursAgo);
+    expect(pruneSnapshots(records, NOW)).toHaveLength(5);
   });
 
   it('drops records with unparseable capturedAt', () => {
-    const records = [
-      makeRecord('A', 1),
-      { ...makeRecord('A', 2), capturedAt: 'not-a-date' },
-      makeRecord('A', 3),
-    ];
-    const pruned = pruneSnapshots(records);
-    expect(pruned).toHaveLength(2);
+    expect(pruneSnapshots([hoursAgo(1), { ...hoursAgo(2), capturedAt: 'not-a-date' }], NOW)).toHaveLength(1);
   });
 });
 

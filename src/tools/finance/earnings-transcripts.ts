@@ -65,8 +65,8 @@ export function splitTranscriptSections(text: string): { remarks: string; qa: st
 }
 
 /** Parse EDGAR Atom XML feed to get filing index URLs. */
-export function parseEdgarAtomFeed(xml: string): Array<{ url: string; date: string; title: string }> {
-  const entries: Array<{ url: string; date: string; title: string }> = [];
+export function parseEdgarAtomFeed(xml: string): Array<{ url: string; date: string; title: string; items: string }> {
+  const entries: Array<{ url: string; date: string; title: string; items: string }> = [];
   const entryRegex = /<entry>([\s\S]*?)<\/entry>/gi;
   let match: RegExpExecArray | null;
 
@@ -76,12 +76,15 @@ export function parseEdgarAtomFeed(xml: string): Array<{ url: string; date: stri
     const linkMatch = entry.match(/<link[^>]+href="([^"]+)"/i);
     const dateMatch = entry.match(/<updated>([^<]+)<\/updated>/i);
     const titleMatch = entry.match(/<title[^>]*>([^<]+)<\/title>/i);
+    // The 8-K's items, e.g. "items 2.02 and 9.01".
+    const itemsMatch = entry.match(/<items-desc>([^<]*)<\/items-desc>/i);
 
     if (linkMatch) {
       entries.push({
         url: linkMatch[1].trim(),
         date: dateMatch ? dateMatch[1].trim() : '',
         title: titleMatch ? titleMatch[1].trim() : '',
+        items: itemsMatch ? itemsMatch[1].trim() : '',
       });
     }
   }
@@ -194,21 +197,22 @@ export const getEarningsTranscript = new DynamicStructuredTool({
       }
 
       // Filter by quarter if requested; never substitute another quarter's filing.
-      let targetFiling = filings[0];
+      let candidates = filings;
       if (input.quarter) {
         const qMatch = input.quarter.match(/Q([1-4])\s*(\d{4})/i);
         if (!qMatch) {
           throw new Error(`Unrecognized quarter '${input.quarter}'; use the form 'Q2 2025'`);
         }
         const requested = parseInt(qMatch[2]) * 4 + parseInt(qMatch[1]) - 1;
-        const found = filings.find((f) => reportedQuarterIndex(f.date) === requested);
-        if (!found) {
+        candidates = filings.filter((f) => reportedQuarterIndex(f.date) === requested);
+        if (candidates.length === 0) {
           throw new Error(
             `No 8-K for ${input.quarter} results among the latest ${filings.length} 8-K filings for ${ticker} on EDGAR`,
           );
         }
-        targetFiling = found;
       }
+      // Prefer the earnings release (Item 2.02, Results of Operations); else the newest 8-K.
+      const targetFiling = candidates.find((f) => /\b2\.02\b/.test(f.items)) ?? candidates[0];
 
       // Convert filing entry URL to index page URL if needed
       let indexUrl = targetFiling.url;

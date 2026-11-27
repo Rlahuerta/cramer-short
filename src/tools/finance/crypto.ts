@@ -2,7 +2,7 @@ import { MS_PER_DAY } from '../../utils/time.js';
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { api } from './api.js';
-import { fetchBinanceCloses, fetchBinanceTicker24h, toBinanceSymbol } from './binance.js';
+import { binanceKlineInterval, fetchBinanceCloses, fetchBinanceTicker24h, toBinanceSymbol } from './binance.js';
 import { formatToolResult } from '../types.js';
 
 const CryptoPriceSnapshotInputSchema = z.object({
@@ -82,15 +82,17 @@ export const getCryptoPrices = new DynamicStructuredTool({
     } catch {
       const startMs = Date.parse(`${input.start_date}T00:00:00Z`);
       const endMs = Date.parse(`${input.end_date}T00:00:00Z`) + MS_PER_DAY - 1;
-      // Binance has no yearly klines: take monthly ones and keep each year's last close.
-      const interval = ({ minute: '1m', day: '1d', week: '1w', month: '1M', year: '1M' } as const)[input.interval];
+      const { interval, step } = binanceKlineInterval(input.interval, input.interval_multiplier);
       const closes = await fetchBinanceCloses(input.ticker, { startMs, endMs, interval });
       if (closes.length === 0) {
         return formatToolResult({ error: `No crypto price history available for ${input.ticker}` });
       }
-      const rows = input.interval === 'year'
+      // Binance has no yearly klines: take monthly ones and keep each year's last close.
+      const bars = input.interval === 'year'
         ? [...new Map(closes.map((row) => [row.date.slice(0, 4), row])).values()]
         : closes;
+      // A multiple with no native interval keeps every step-th bar, counted back from the newest.
+      const rows = bars.filter((_, i) => (bars.length - 1 - i) % step === 0);
       return formatToolResult(
         rows,
         [`https://api.binance.com/api/v3/klines?symbol=${toBinanceSymbol(input.ticker)}&interval=${interval}&startTime=${startMs}&endTime=${endMs}`],

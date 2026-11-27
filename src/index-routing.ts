@@ -22,3 +22,16 @@ export async function routeCommand(argv: string[], handlers: IndexHandlers): Pro
     await handlers.cli();
   }
 }
+
+/** Wait for `work`, but at most `ms`: a hung cleanup must not keep a headless run alive. */
+export async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | 'timeout'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), ms);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

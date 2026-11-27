@@ -10,7 +10,7 @@
  */
 import { FIXED_TEST_DATE, FIXED_TEST_NOW_MS, deterministicRandom, nextTestId } from '@/utils/test-determinism.js';
 import { describe, it, expect, beforeEach, afterEach, setSystemTime } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -22,7 +22,7 @@ afterEach(() => {
   setSystemTime();
 });
 
-const { Scratchpad } = await import('./scratchpad.js');
+const { Scratchpad, pruneScratchpadDir } = await import('./scratchpad.js');
 
 // ---------------------------------------------------------------------------
 // Isolation helpers
@@ -300,5 +300,32 @@ describe('Scratchpad entries', () => {
     expect(sp.hasToolResults()).toBe(true);
     expect(sp.getToolResults()).toContain('tool_a');
     expect(sp.getToolCallRecords()).toHaveLength(1);
+  });
+});
+
+describe('Scratchpad retention', () => {
+  const OLD = '2025-12-01-120000_aaaaaaaaaaaa_0011aabb.jsonl'; // 45 days before FIXED_TEST_DATE
+  const RECENT = '2026-01-10-120000_bbbbbbbbbbbb_2233ccdd.jsonl';
+
+  it('deletes run files older than 30 days and leaves recent and unrelated files', async () => {
+    const dir = join(tmpDir, 'scratch');
+    mkdirSync(dir);
+    for (const name of [OLD, RECENT, 'notes.txt']) writeFileSync(join(dir, name), '{}\n');
+
+    await pruneScratchpadDir(dir, FIXED_TEST_NOW_MS);
+
+    expect(readdirSync(dir).sort()).toEqual([RECENT, 'notes.txt']);
+  });
+
+  it('prunes the scratchpad directory when a process creates its first scratchpad', async () => {
+    const { Scratchpad: FreshScratchpad } = await import(`./scratchpad.js?retention=${nextTestId('module')}`) as typeof import('./scratchpad.js');
+    const dir = join('.cramer-short', 'scratchpad');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, OLD), '{}\n');
+
+    new FreshScratchpad('first run');
+    for (let i = 0; i < 100 && existsSync(join(dir, OLD)); i++) await Bun.sleep(10);
+
+    expect(existsSync(join(dir, OLD))).toBe(false);
   });
 });
