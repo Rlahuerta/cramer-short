@@ -175,6 +175,8 @@ export const DEFAULT_MAX_ITERATIONS = 25;
 const MAX_OVERFLOW_RETRIES = 2;
 /** Flush memory to disk every N iterations regardless of context size. */
 const PERIODIC_FLUSH_INTERVAL = 5;
+/** full-analysis only says how to combine these; a report written without them invents their numbers. */
+const FULL_ANALYSIS_SUB_SKILLS = ['dcf-valuation', 'peer-comparison', 'short-thesis', 'probability_assessment'];
 
 type ForcedToolExecutionStatus = 'success' | 'denied' | 'error';
 type ForcedToolRouteStatus = ForcedToolExecutionStatus | 'idle';
@@ -465,6 +467,22 @@ export class Agent {
 
       // No tool calls = final answer is in this response
       if (typeof response === 'string' || !hasToolCalls(response)) {
+        const fullAnalysisCall = ctx.scratchpad.getToolCallRecords()
+          .find((call) => call.tool === 'skill' && call.args.skill === 'full-analysis');
+        const missingSubSkills = fullAnalysisCall
+          ? FULL_ANALYSIS_SUB_SKILLS.filter((skill) => !ctx.scratchpad.hasExecutedSkill(skill))
+          : [];
+        if (fullAnalysisCall && missingSubSkills.length > 0) {
+          // Load what the model skipped rather than accept a report written without it. A loaded skill counts as
+          // executed even when it errors, so this turns a report back at most once.
+          for (const skill of missingSubSkills) {
+            yield* this.toolExecutor.executeTool('skill', { skill, args: fullAnalysisCall.args.args }, ctx);
+          }
+          currentPrompt = this.iterationPrompt(ctx, query, forecastLabRoutingHint)
+            + `\n\n[SYSTEM NOTE: Your report was not accepted. The full-analysis skill needs the ${missingSubSkills.join(', ')} sub-skills, which you had not loaded; their instructions are now loaded above. Follow their steps and call the data tools they list, then write the full report.]`;
+          continue;
+        }
+
         if (shouldForceCryptoForecastTools(query, ctx.scratchpad.getToolCallRecords())) {
           const forcedStatus = yield* this.forceCryptoForecastTools(ctx);
           if (forcedStatus === 'denied') {

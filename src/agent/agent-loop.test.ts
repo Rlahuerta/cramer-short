@@ -291,6 +291,28 @@ describe('exit messages', () => {
     expect(done.answer).toContain('Final answer from the DCF');
   });
 
+  it('loads the full-analysis sub-skills the model skipped before accepting its report', async () => {
+    const fullAnalysis: ToolCall = { id: 'k1', name: 'skill', args: { skill: 'full-analysis', args: 'MSFT' }, type: 'tool_call' };
+    const dcf: ToolCall = { id: 'k2', name: 'skill', args: { skill: 'dcf-valuation', args: 'MSFT' }, type: 'tool_call' };
+    script.responses = [[ST_CALL, fullAnalysis, dcf], 'Report from weights I chose', 'Report from the four sub-skills'];
+    const agent = await Agent.create({ maxIterations: 10, memoryEnabled: false });
+    installTools(agent, { skill: () => 'Skill instructions' });
+
+    const events = await collect(agent.run('Full analysis of MSFT'));
+
+    const skillArgs = events
+      .filter((event) => event.type === 'tool_start' && event.tool === 'skill')
+      .map((event) => (event as { args: Record<string, unknown> }).args);
+    expect(skillArgs.map((args) => args.skill).sort()).toEqual(
+      ['dcf-valuation', 'full-analysis', 'peer-comparison', 'probability_assessment', 'short-thesis'],
+    );
+    expect(skillArgs.every((args) => args.args === 'MSFT')).toBe(true);
+    // One extra turn: the first report is turned back with the missing sub-skills loaded.
+    expect(script.prompts).toHaveLength(3);
+    expect(script.prompts[2]).toContain('peer-comparison, short-thesis, probability_assessment');
+    expect(doneOf(events).answer).toContain('Report from the four sub-skills');
+  });
+
   it('reports a user abort during final synthesis as a cancellation, not a timeout', async () => {
     const controller = new AbortController();
     script.fallback = [ST_CALL];
