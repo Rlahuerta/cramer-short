@@ -61,6 +61,14 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('mock tool descriptions');
   });
 
+  it('forbids price forecasts that no tool or skill calculation produced', () => {
+    // DeepSeek's own 7-day BTC ranges were too narrow (98% held the price 91.5% of the time) and leaned bullish
+    // (scripts/deepseek-forecast-probe.ts, 2026-11-27).
+    const prompt = buildSystemPrompt('gpt-5.4', undefined, undefined, undefined, undefined, undefined, MOCK_TOOL_DESCRIPTIONS);
+    expect(prompt).toContain('Never state your own forecast of a future price');
+    expect(prompt).toContain('no calibrated forecast is available');
+  });
+
   it('does not treat a low Markov confidence score as a reason to downgrade conviction', () => {
     // The score does not rank forecast accuracy (live-config benchmark and 8 held-out tickers, 2026-11-25).
     const prompt = buildSystemPrompt('gpt-5.4', undefined, undefined, undefined, undefined, undefined, MOCK_TOOL_DESCRIPTIONS);
