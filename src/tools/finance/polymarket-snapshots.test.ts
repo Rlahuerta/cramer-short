@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'bun:test';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
+  appendSnapshotRecord,
+  appendSnapshotRecords,
   findSnapshotInWindow,
   parseSnapshotLine,
+  readSnapshotRecords,
   type PolymarketSnapshotRecord,
 } from './polymarket-snapshots.js';
 
@@ -85,5 +91,24 @@ describe('findSnapshotInWindow', () => {
   it('returns undefined when no matching snapshot exists in the window', () => {
     const found = findSnapshotInWindow(records, 'market-1', NOW - 12 * 3_600_000, NOW - 8 * 3_600_000);
     expect(found).toBeUndefined();
+  });
+});
+
+describe('appendSnapshotRecords', () => {
+  it('drops records older than 7 days from the file, rewriting it without leaving a temp file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'polymarket-snapshots-'));
+    const filePath = join(dir, 'polymarket-snapshots.jsonl');
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    try {
+      appendSnapshotRecord(filePath, snapshot(0, { marketId: 'old', capturedAt: ago(8 * 24) }));
+      appendSnapshotRecord(filePath, snapshot(0, { marketId: 'persistence', capturedAt: ago(30) }));
+
+      appendSnapshotRecords(filePath, [snapshot(0, { marketId: 'fresh', capturedAt: ago(0) })]);
+
+      expect(readSnapshotRecords(filePath).map((r) => r.marketId)).toEqual(['persistence', 'fresh']);
+      expect(readdirSync(dir)).toEqual(['polymarket-snapshots.jsonl']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

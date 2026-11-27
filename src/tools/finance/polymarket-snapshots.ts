@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { cramerShortPath } from '../../utils/paths.js';
 
@@ -16,6 +16,12 @@ export interface PolymarketSnapshotRecord {
 }
 
 export const DEFAULT_POLYMARKET_SNAPSHOTS_PATH = cramerShortPath('polymarket-snapshots.jsonl');
+
+/** Snapshots older than this are dropped; the forecast's oldest probe looks back 48 h. */
+const SNAPSHOT_RETENTION_MS = 7 * 24 * 3_600_000;
+const PRUNE_INTERVAL_MS = 24 * 3_600_000;
+/** filePath → when this process last pruned it. */
+const lastPrunedAt = new Map<string, number>();
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -138,12 +144,35 @@ export function appendSnapshotRecord(
   appendFileSync(filePath, `${JSON.stringify(record)}\n`, 'utf-8');
 }
 
+/**
+ * Drop records older than 7 days. Rewrites through a temp file plus rename, so a crash or a
+ * concurrent reader never sees a half-written file.
+ * ponytail: a record another process appends between the read and the rename is lost; once a day, that is acceptable.
+ */
+function pruneSnapshotFile(filePath: string, nowMs: number): void {
+  const records = readSnapshotRecords(filePath);
+  const kept = pruneSnapshots(records, nowMs);
+  if (kept.length === records.length) return;
+  const tempPath = `${filePath}.${process.pid}.tmp`;
+  writeFileSync(tempPath, kept.map((record) => `${JSON.stringify(record)}\n`).join(''), 'utf-8');
+  renameSync(tempPath, filePath);
+}
+
 export function appendSnapshotRecords(
   filePath: string = DEFAULT_POLYMARKET_SNAPSHOTS_PATH,
   records: PolymarketSnapshotRecord[],
 ): void {
   if (records.length === 0) return;
   mkdirSync(dirname(filePath), { recursive: true });
+  const nowMs = Date.now();
+  if (nowMs - (lastPrunedAt.get(filePath) ?? 0) >= PRUNE_INTERVAL_MS) {
+    lastPrunedAt.set(filePath, nowMs);
+    try {
+      pruneSnapshotFile(filePath, nowMs);
+    } catch (error) {
+      console.warn(`[polymarket-snapshots] Failed to prune ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   const payload = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
   appendFileSync(filePath, payload, 'utf-8');
 }
@@ -209,25 +238,11 @@ export function buildSnapshotIndex(
 }
 
 /**
- * P2c — Keep only the `n` most-recent snapshots per `marketId`.
- *
- * Used to compact `polymarket-snapshots.jsonl` so the file does not grow
- * unboundedly. Default `n = 3` (sufficient for 6h + 24h + 48h window probes).
- *
- * Records with unparseable timestamps are dropped. Output is unsorted across
- * marketIds (callers can sort if they need a stable on-disk format).
+ * Drop records captured more than 7 days before `nowMs`, keeping file order. Every recent
+ * record survives, so the 24-48 h persistence probe still finds its snapshot.
+ * Records with unparseable timestamps are dropped.
  */
-export function pruneSnapshots(
-  records: PolymarketSnapshotRecord[],
-  n: number = 3,
-): PolymarketSnapshotRecord[] {
-  if (records.length === 0 || n <= 0) return [];
-  const index = buildSnapshotIndex(records);
-  const out: PolymarketSnapshotRecord[] = [];
-  for (const list of index.values()) {
-    // list is already sorted oldest→newest; take the last `n`.
-    const start = Math.max(0, list.length - n);
-    for (let i = start; i < list.length; i++) out.push(list[i]);
-  }
-  return out;
+export function pruneSnapshots(records: PolymarketSnapshotRecord[], nowMs: number): PolymarketSnapshotRecord[] {
+  const cutoffMs = nowMs - SNAPSHOT_RETENTION_MS;
+  return records.filter((record) => Date.parse(record.capturedAt) >= cutoffMs);
 }
