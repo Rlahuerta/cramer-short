@@ -245,10 +245,12 @@ const intervalScore = (b: [number, number][], y: number) => SCORE_LEVELS.reduce(
 }, 0) / SCORE_LEVELS.length;
 
 interface Pair { date: string; y: number; up: number; c: Fc; r: Fc }
+/** Reference forecasts, read lazily: rows outside the scored windows may not reach the 1st/99th percentiles. */
+interface Ref { get(date: string): Fc | undefined }
 const TABLE_HEAD = '| comparison | n | interval score candidate vs ref, diff [CI] | coverage 90/95/98 candidate ; ref | Brier P(up) candidate ; ref, diff [CI] | verdict |\n|---|---|---|---|---|---|';
 
 /** One table row: the candidate against the reference on the origins both have; verdict only if judged. */
-function compare(label: string, cands: Fc[], ref: Map<string, Fc>, outcome: Map<string, { y: number; up: number }>, judged: boolean, alpha: number) {
+function compare(label: string, cands: Fc[], ref: Ref, outcome: Map<string, { y: number; up: number }>, judged: boolean, alpha: number) {
   const pairs: Pair[] = cands.flatMap((c) => {
     const r = ref.get(c.date), o = outcome.get(c.date);
     return r && o ? [{ date: c.date, ...o, c, r }] : [];
@@ -281,7 +283,10 @@ async function loadScoring() {
       .flatMap((r) => (r.f ? [{ date: r.date, b: dsBounds(r.f, close.get(r.date)!), p: Math.min(1, Math.max(0, r.f.p_up)) }] : []))
       .sort((a, b) => a.date.localeCompare(b.date));
   };
-  const refMap = (rows: MarkovRow[]) => new Map(rows.map((r) => [r.date, refFc(r)]));
+  const refMap = (rows: MarkovRow[]): Ref => {
+    const byDate = new Map(rows.map((r) => [r.date, r]));
+    return { get: (d) => { const r = byDate.get(d); return r && refFc(r); } };
+  };
   return { outcome, deepseek, shipped: refMap(markovRows('combined')), refMap };
 }
 
