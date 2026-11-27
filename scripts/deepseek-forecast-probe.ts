@@ -18,8 +18,24 @@
  * forecast's (point estimate). Hindsight: if paths beats Markov alone by clearly more in 2022 than in 2026, treat any
  * 2026 result with suspicion. About 140 origins per window, so CIs are wide.
  *
+ * Correction (2026-11-27, after the first score): the shipped 99% range is its 0.5th..99.5th percentiles, but DeepSeek
+ * gives the 1st/99th (a 98% range) and the first score paired the two. Scores now use 90/95/98% on both sides, the
+ * shipped 98% read from its distribution. The probes' verdicts do not change: both also fail on Brier.
+ *
+ * Blend follow-up (rule fixed before scoring; no new calls): four candidates built only from what is known at the
+ * origin, each against the shipped forecast on 2026: pool-50 and pool-25 (paths' and the shipped log-price percentiles
+ * and P(up) averaged with DeepSeek weight 0.5 / 0.25), judgmental pool-50 (weight 0.5), and conformal paths (each
+ * level widened by the finite-sample conformal quantile of past misses, P(up) minus its past mean error, both from
+ * origins resolved by the origin date; at least 28, earlier origins not scored). Same pass rule as above with
+ * Bonferroni-adjusted 98.75% CIs (0.05 / 4) for the interval score and coverage; Brier no worse (point estimate).
+ *
  *   bun run scripts/deepseek-forecast-probe.ts run <paths|judgmental> <2026|2022>
  *   bun run scripts/deepseek-forecast-probe.ts score
+ *   bun run scripts/deepseek-forecast-probe.ts blend
+ *
+ * Another model: set PROBE_MODEL (answers go to .cramer-short/deepseek-probe/<model>/; score and blend read that
+ * model's answers). The two 2026 runs (paths, judgmental) are about 280 calls; reasoning "max" is sent only to
+ * DeepSeek v4.1 Flash (src/model/llm.ts), other models use their default.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,7 +44,9 @@ import { callLlm } from '../src/model/llm.js';
 import { btcLiveCell } from '../src/tools/finance/backtest/live-config-benchmark.js';
 import { walkForward } from '../src/tools/finance/backtest/walk-forward.js';
 
-const MODEL = 'ollama:deepseek-v4.1-flash:cloud';
+const DEFAULT_MODEL = 'ollama:deepseek-v4.1-flash:cloud';
+/** Any provider-prefixed model id (src/providers.ts), e.g. to check a new model before trusting it with numbers. */
+const MODEL = process.env.PROBE_MODEL ?? DEFAULT_MODEL;
 const H = 7;
 const LOOKBACK = 90;
 const CONCURRENCY = 4;
@@ -36,10 +54,14 @@ const WINDOWS = { '2026': ['2026-07-01', '2026-11-18'], '2022': ['2022-07-01', '
 type Window = keyof typeof WINDOWS;
 type Probe = 'paths' | 'judgmental';
 const FIXTURES = join(import.meta.dir, '..', 'src/tools/finance/fixtures');
-const OUT = join(process.cwd(), '.cramer-short', 'deepseek-probe');
+const ROOT = join(process.cwd(), '.cramer-short', 'deepseek-probe');
+/** Answers per model, so one model's cached answers never count as done for another; the default keeps ROOT. */
+const OUT = MODEL === DEFAULT_MODEL ? ROOT : join(ROOT, MODEL.replace(/[^\w.-]+/g, '_'));
 const MP = join(process.cwd(), '.cramer-short', 'mp-calibration');
 const SEAM = '2026-01-01';
-const LEVELS = [0.9, 0.95, 0.99];
+const LEVELS = [0.9, 0.95, 0.99]; // the shipped ranges shown in the judgmental prompt
+/** Scored levels: DeepSeek's widest range is its 1st..99th percentiles, a 98% range. */
+const SCORE_LEVELS = [0.9, 0.95, 0.98];
 const QS = ['q01', 'q025', 'q05', 'q25', 'q50', 'q75', 'q95', 'q975', 'q99'] as const;
 
 const Forecast = z.object({
@@ -92,10 +114,15 @@ function promptFor(probe: Probe, rets: number[], markov?: { p: number; q50: numb
 
 /** Price where the forecast's survival curve crosses 0.5 (dist is [price, P(price > x)], prices ascending). */
 function median(row: MarkovRow): number {
-  const d = row.dist!;
-  const i = d.findIndex(([, s], k) => s >= 0.5 && (d[k + 1]?.[1] ?? 0) < 0.5);
+  return quantileOf(row.dist!, 0.5);
+}
+
+/** p-th percentile of a survival curve ([price, P(price > x)], prices ascending), interpolated linearly. */
+export function quantileOf(d: [number, number][], p: number): number {
+  const s = 1 - p;
+  const i = d.findIndex(([, si], k) => si >= s && (d[k + 1]?.[1] ?? -1) < s);
   const [x0, s0] = d[i]!, [x1, s1] = d[i + 1]!;
-  return x0 + ((s0 - 0.5) / (s0 - s1)) * (x1 - x0);
+  return x0 + ((s0 - s) / (s0 - s1)) * (x1 - x0);
 }
 
 const markovRows = (arm: 'combined' | 'model'): MarkovRow[] =>
@@ -147,7 +174,7 @@ async function run(probe: Probe, window: Window) {
 
 /** Markov alone for the 2022 hindsight window (the saved rows start in 2024). */
 async function markov2022(): Promise<MarkovRow[]> {
-  const cacheFile = join(OUT, 'markov-model-2022.json');
+  const cacheFile = join(ROOT, 'markov-model-2022-dist.json');
   if (existsSync(cacheFile)) return JSON.parse(readFileSync(cacheFile, 'utf-8'));
   const c = await loadCloses();
   const end = c.dates.findIndex((d) => d > '2022-12-10');
@@ -160,17 +187,48 @@ async function markov2022(): Promise<MarkovRow[]> {
   const rows = res.steps.map((s) => ({
     date: c.dates[s.t]!, realized: s.realizedPrice, p: s.predictedProb,
     lo: [s.central90CiLower!, s.central95CiLower!, s.central99CiLower!], hi: [s.central90CiUpper!, s.central95CiUpper!, s.central99CiUpper!],
+    dist: (s.forecastDistribution ?? []).map((pt) => [pt.price, pt.probability] as [number, number]),
   }));
-  mkdirSync(OUT, { recursive: true });
+  mkdirSync(ROOT, { recursive: true });
   await Bun.write(cacheFile, JSON.stringify(rows));
   return rows;
 }
 
-interface Scored { date: string; y: number; dsIs: number; refIs: number; dsIn: number[]; refIn: number[]; dsP: number; refP: number }
+/** A forecast as scored: log-price bounds at SCORE_LEVELS and P(up). */
+interface Fc { date: string; b: [number, number][]; p: number }
+interface Outcome extends Fc { y: number; up: number }
+
+const plus = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + H * 86_400_000).toISOString().slice(0, 10);
 const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
 const sgn = (x: number, d = 4) => (x >= 0 ? '+' : '') + x.toFixed(d);
 
-function blockCi<T extends { date: string }>(items: T[], stat: (s: T[]) => number, reps = 1000, block = 14): [number, number] {
+export function dsBounds(f: F, p0: number): [number, number][] {
+  const q = QS.map((k) => f[k]).sort((a, b) => a - b).map((v) => Math.log(p0) + v / 100);
+  return [[q[2]!, q[6]!], [q[1]!, q[7]!], [q[0]!, q[8]!]];
+}
+const refFc = (r: MarkovRow): Fc => ({
+  date: r.date, p: r.p, b: SCORE_LEVELS.map((lv) => [Math.log(quantileOf(r.dist!, (1 - lv) / 2)), Math.log(quantileOf(r.dist!, (1 + lv) / 2))]),
+});
+const pool = (a: Fc, r: Fc, w: number): Fc => ({
+  date: a.date, p: w * a.p + (1 - w) * r.p, b: a.b.map(([l, u], i) => [w * l + (1 - w) * r.b[i]![0], w * u + (1 - w) * r.b[i]![1]]),
+});
+
+/** Widen each level by the finite-sample conformal quantile of misses resolved by the origin; debias P(up) likewise. */
+export function conformal(rows: Outcome[], minPast = 28): Fc[] {
+  return rows.flatMap((t) => {
+    const past = rows.filter((x) => plus(x.date) <= t.date);
+    const n = past.length;
+    if (n < minPast) return [];
+    const b = SCORE_LEVELS.map((lv, i) => {
+      const e = past.map((x) => Math.max(x.b[i]![0] - x.y, x.y - x.b[i]![1])).sort((a, c) => a - c);
+      const q = e[Math.min(n, Math.ceil((n + 1) * lv)) - 1]!;
+      return [t.b[i]![0] - q, t.b[i]![1] + q] as [number, number];
+    });
+    return [{ date: t.date, b, p: Math.min(0.99, Math.max(0.01, t.p - mean(past.map((x) => x.p - x.up)))) }];
+  });
+}
+
+function blockCi<T extends { date: string }>(items: T[], stat: (s: T[]) => number, alpha = 0.05, reps = 4000, block = 14): [number, number] {
   const byDate = new Map<string, T[]>();
   for (const x of items) (byDate.get(x.date) ?? byDate.set(x.date, []).get(x.date)!).push(x);
   const days = [...byDate.keys()].sort().map((d) => byDate.get(d)!);
@@ -186,64 +244,87 @@ function blockCi<T extends { date: string }>(items: T[], stat: (s: T[]) => numbe
     draws.push(stat(sample));
   }
   draws.sort((a, b) => a - b);
-  return [draws[Math.floor(0.025 * reps)]!, draws[Math.floor(0.975 * reps)]!];
+  return [draws[Math.floor((alpha / 2) * reps)]!, draws[Math.ceil((1 - alpha / 2) * reps) - 1]!];
 }
 
-const isFromLogBounds = (bounds: [number, number][], y: number) => LEVELS.reduce((s, lv, i) => {
-  const [l, u] = bounds[i]!, a = 1 - lv;
+const intervalScore = (b: [number, number][], y: number) => SCORE_LEVELS.reduce((s, lv, i) => {
+  const [l, u] = b[i]!, a = 1 - lv;
   return s + (u - l) + (2 / a) * Math.max(0, l - y) + (2 / a) * Math.max(0, y - u);
-}, 0) / LEVELS.length;
+}, 0) / SCORE_LEVELS.length;
 
-async function score() {
+interface Pair { date: string; y: number; up: number; c: Fc; r: Fc }
+/** Reference forecasts, read lazily: rows outside the scored windows may not reach the 1st/99th percentiles. */
+interface Ref { get(date: string): Fc | undefined }
+const TABLE_HEAD = '| comparison | n | interval score candidate vs ref, diff [CI] | coverage 90/95/98 candidate ; ref | Brier P(up) candidate ; ref, diff [CI] | verdict |\n|---|---|---|---|---|---|';
+
+/** One table row: the candidate against the reference on the origins both have; verdict only if judged. */
+function compare(label: string, cands: Fc[], ref: Ref, outcome: Map<string, { y: number; up: number }>, judged: boolean, alpha: number) {
+  const pairs: Pair[] = cands.flatMap((c) => {
+    const r = ref.get(c.date), o = outcome.get(c.date);
+    return r && o ? [{ date: c.date, ...o, c, r }] : [];
+  });
+  if (!pairs.length) return console.log(`| ${label} | 0 | - | - | - | not run |`);
+  const isOf = (s: Pair[], k: 'c' | 'r') => mean(s.map((x) => intervalScore(x[k].b, x.y)));
+  const brOf = (s: Pair[], k: 'c' | 'r') => mean(s.map((x) => (x[k].p - x.up) ** 2));
+  const inside = (x: Pair, k: 'c' | 'r', i: number) => (x.y >= x[k].b[i]![0] && x.y <= x[k].b[i]![1] ? 1 : 0);
+  const dIs = (s: Pair[]) => isOf(s, 'c') - isOf(s, 'r');
+  const dBr = (s: Pair[]) => brOf(s, 'c') - brOf(s, 'r');
+  const isCi = blockCi(pairs, dIs, alpha), brCi = blockCi(pairs, dBr, alpha);
+  const cov = (k: 'c' | 'r') => SCORE_LEVELS.map((_, i) => (100 * mean(pairs.map((x) => inside(x, k, i)))).toFixed(1)).join('/');
+  const covOk = SCORE_LEVELS.every((lv, i) => { const ci = blockCi(pairs, (s) => mean(s.map((x) => inside(x, 'c', i))), alpha); return ci[0] <= lv && lv <= ci[1]; });
+  const fails = [dIs(pairs) < 0 && isCi[1] < 0 ? '' : 'interval score', covOk ? '' : 'coverage', dBr(pairs) <= 0 ? '' : 'Brier'].filter(Boolean);
+  const verdict = judged ? (fails.length ? `fails (${fails.join(', ')})` : 'PASSES') : 'reference';
+  console.log(`| ${label} | ${pairs.length} | ${isOf(pairs, 'c').toFixed(4)} vs ${isOf(pairs, 'r').toFixed(4)}, ${sgn(dIs(pairs))} [${sgn(isCi[0])}, ${sgn(isCi[1])}] | ${cov('c')} ; ${cov('r')} | ${brOf(pairs, 'c').toFixed(4)} ; ${brOf(pairs, 'r').toFixed(4)}, ${sgn(dBr(pairs))} [${sgn(brCi[0])}, ${sgn(brCi[1])}] | ${verdict} |`);
+}
+
+async function loadScoring() {
   const c = await loadCloses();
   const close = new Map(c.dates.map((d, i) => [d, c.closes[i]!]));
-  const plus = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + H * 86_400_000).toISOString().slice(0, 10);
-  const load = (probe: Probe, window: Window) => {
+  const outcome = new Map(c.dates.flatMap((d) => {
+    const p0 = close.get(d)!, pT = close.get(plus(d));
+    return pT === undefined ? [] : [[d, { y: Math.log(pT), up: pT > p0 ? 1 : 0 }] as const];
+  }));
+  const deepseek = (probe: Probe, window: Window): Fc[] => {
     const file = join(OUT, `${probe}-${window}.jsonl`);
     if (!existsSync(file)) return [];
-    return readFileSync(file, 'utf-8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { date: string; f?: F; ms?: number; error?: string });
+    return readFileSync(file, 'utf-8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { date: string; f?: F })
+      .flatMap((r) => (r.f ? [{ date: r.date, b: dsBounds(r.f, close.get(r.date)!), p: Math.min(1, Math.max(0, r.f.p_up)) }] : []))
+      .sort((a, b) => a.date.localeCompare(b.date));
   };
-  const sets: [string, Probe, Window, MarkovRow[]][] = [
-    ['paths vs shipped, 2026', 'paths', '2026', markovRows('combined')],
-    ['judgmental vs shipped, 2026', 'judgmental', '2026', markovRows('combined')],
-    ['paths vs Markov alone, 2026', 'paths', '2026', markovRows('model')],
-    ['paths vs Markov alone, 2022 (hindsight)', 'paths', '2022', await markov2022()],
-  ];
-  console.log('| comparison | n (errors) | median call | interval score DeepSeek vs ref, diff [95% CI] | coverage 90/95/99 DeepSeek ; ref | Brier P(up) DeepSeek ; ref, diff [CI] | verdict |');
-  console.log('|---|---|---|---|---|---|---|');
-  for (const [label, probe, window, refRows] of sets) {
-    const ref = new Map(refRows.map((r) => [r.date, r]));
-    const recs = load(probe, window);
-    const errors = recs.filter((r) => !r.f).length;
-    const scored: Scored[] = recs.flatMap((r) => {
-      const m = ref.get(r.date);
-      const p0 = close.get(r.date), pT = close.get(plus(r.date));
-      if (!r.f || !m || p0 === undefined || pT === undefined) return [];
-      const q = QS.map((k) => r.f![k]).sort((a, b) => a - b).map((v) => Math.log(p0) + v / 100);
-      const ds: [number, number][] = [[q[2]!, q[6]!], [q[1]!, q[7]!], [q[0]!, q[8]!]];
-      const rf: [number, number][] = LEVELS.map((_, i) => [Math.log(m.lo[i]!), Math.log(m.hi[i]!)]);
-      const y = Math.log(pT);
-      const up = pT > p0 ? 1 : 0;
-      return [{ date: r.date, y: up, dsIs: isFromLogBounds(ds, y), refIs: isFromLogBounds(rf, y),
-        dsIn: ds.map(([l, u]) => (y >= l && y <= u ? 1 : 0)), refIn: rf.map(([l, u]) => (y >= l && y <= u ? 1 : 0)),
-        dsP: Math.min(1, Math.max(0, r.f.p_up)), refP: m.p }];
-    });
-    if (!scored.length) { console.log(`| ${label} | 0 (${errors}) | - | - | - | - | not run |`); continue; }
-    const dIs = (s: Scored[]) => mean(s.map((x) => x.dsIs - x.refIs));
-    const dBr = (s: Scored[]) => mean(s.map((x) => (x.dsP - x.y) ** 2 - (x.refP - x.y) ** 2));
-    const isCi = blockCi(scored, dIs), brCi = blockCi(scored, dBr);
-    const cov = (k: 'dsIn' | 'refIn') => LEVELS.map((_, i) => (100 * mean(scored.map((x) => x[k][i]!))).toFixed(1)).join('/');
-    const covOk = LEVELS.every((lv, i) => { const ci = blockCi(scored, (s) => mean(s.map((x) => x.dsIn[i]!))); return ci[0] <= lv && lv <= ci[1]; });
-    const ms = recs.filter((r) => r.ms).map((r) => r.ms!).sort((a, b) => a - b);
-    const verdict = window === '2026' && label.includes('shipped')
-      ? (isCi[1] < 0 && covOk && dBr(scored) <= 0 ? 'PASSES' : `fails (${[isCi[1] < 0 ? '' : 'interval score', covOk ? '' : 'coverage', dBr(scored) <= 0 ? '' : 'Brier'].filter(Boolean).join(', ')})`)
-      : 'reference';
-    console.log(`| ${label} | ${scored.length} (${errors}) | ${ms.length ? (ms[Math.floor(ms.length / 2)]! / 1000).toFixed(0) + 's' : '-'} | ${mean(scored.map((x) => x.dsIs)).toFixed(4)} vs ${mean(scored.map((x) => x.refIs)).toFixed(4)}, ${sgn(dIs(scored))} [${sgn(isCi[0])}, ${sgn(isCi[1])}] | ${cov('dsIn')} ; ${cov('refIn')} | ${mean(scored.map((x) => (x.dsP - x.y) ** 2)).toFixed(4)} ; ${mean(scored.map((x) => (x.refP - x.y) ** 2)).toFixed(4)}, ${sgn(dBr(scored))} [${sgn(brCi[0])}, ${sgn(brCi[1])}] | ${verdict} |`);
-  }
+  const refMap = (rows: MarkovRow[]): Ref => {
+    const byDate = new Map(rows.map((r) => [r.date, r]));
+    return { get: (d) => { const r = byDate.get(d); return r && refFc(r); } };
+  };
+  return { outcome, deepseek, shipped: refMap(markovRows('combined')), refMap };
 }
 
-const [cmd, a1, a2] = process.argv.slice(2);
-if (cmd === 'run' && (a1 === 'paths' || a1 === 'judgmental') && (a2 === '2026' || a2 === '2022')) await run(a1, a2);
-else if (cmd === 'score') await score();
-else throw new Error('usage: run <paths|judgmental> <2026|2022> | score');
-process.exit(0);
+async function score() {
+  const { outcome, deepseek, shipped, refMap } = await loadScoring();
+  console.log(TABLE_HEAD);
+  compare('paths vs shipped, 2026', deepseek('paths', '2026'), shipped, outcome, true, 0.05);
+  compare('judgmental vs shipped, 2026', deepseek('judgmental', '2026'), shipped, outcome, true, 0.05);
+  compare('paths vs Markov alone, 2026', deepseek('paths', '2026'), refMap(markovRows('model')), outcome, false, 0.05);
+  compare('paths vs Markov alone, 2022 (hindsight)', deepseek('paths', '2022'), refMap(await markov2022()), outcome, false, 0.05);
+}
+
+async function blend() {
+  const { outcome, deepseek, shipped } = await loadScoring();
+  const paths = deepseek('paths', '2026'), judg = deepseek('judgmental', '2026');
+  const pooled = (cs: Fc[], w: number) => cs.flatMap((c) => { const r = shipped.get(c.date); return r ? [pool(c, r, w)] : []; });
+  const withOutcome = paths.flatMap((c) => { const o = outcome.get(c.date); return o ? [{ ...c, ...o }] : []; });
+  const alpha = 0.05 / 4;
+  console.log(TABLE_HEAD);
+  compare('pool-50 (paths 0.5, shipped 0.5)', pooled(paths, 0.5), shipped, outcome, true, alpha);
+  compare('pool-25 (paths 0.25, shipped 0.75)', pooled(paths, 0.25), shipped, outcome, true, alpha);
+  compare('judgmental pool-50', pooled(judg, 0.5), shipped, outcome, true, alpha);
+  compare('conformal paths', conformal(withOutcome), shipped, outcome, true, alpha);
+}
+
+if (import.meta.main) {
+  const [cmd, a1, a2] = process.argv.slice(2);
+  if (cmd === 'run' && (a1 === 'paths' || a1 === 'judgmental') && (a2 === '2026' || a2 === '2022')) await run(a1, a2);
+  else if (cmd === 'score') await score();
+  else if (cmd === 'blend') await blend();
+  else throw new Error('usage: run <paths|judgmental> <2026|2022> | score | blend');
+  process.exit(0);
+}
