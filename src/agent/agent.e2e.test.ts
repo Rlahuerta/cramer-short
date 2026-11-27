@@ -12,10 +12,14 @@ import { e2eIt } from '@/utils/test-guards.js';
 import { runAgentE2E, runAgentE2EWithTimeoutRetry, E2E_TIMEOUT_MS } from '@/utils/e2e-helpers.js';
 import type { ToolStartEvent, ToolEndEvent } from '@/agent/types.js';
 import type { MarkovDistributionPoint } from '@/tools/finance/markov-distribution.js';
+import { buildForcedGoldCombinedForecastArbiterArgs } from '@/agent/query-router/forecast-arbitrator.js';
 
 const HAS_WEB_SEARCH_PROVIDER = Boolean(
   process.env.EXASEARCH_API_KEY || process.env.PERPLEXITY_API_KEY || process.env.TAVILY_API_KEY,
 );
+const GOLD_48H_QUERY =
+  '--deep Provide the Polymarket and Markov GOLD forecast for 48 hours. If Markov detects a structural break, include a separate Structural Break Diagnostic explaining what triggered it, the divergence score, whether CI widening was applied, how it downgrades confidence, and how I should adjust leverage, entry, and stop placement as a result.';
+
 function findToolStartEvent(result: { events: unknown[] }, tool: string): ToolStartEvent | undefined {
   return result.events.find((event): event is ToolStartEvent => {
     if (!event || typeof event !== 'object') return false;
@@ -307,13 +311,10 @@ describe('Agent E2E — basic financial query flows', () => {
   e2eIt(
     'handles the exact GOLD 48h Polymarket + Markov structural-break prompt without arbitrator schema errors',
     async () => {
-      const result = await runAgentE2EWithTimeoutRetry(
-        '--deep Provide the Polymarket and Markov GOLD forecast for 48 hours. If Markov detects a structural break, include a separate Structural Break Diagnostic explaining what triggered it, the divergence score, whether CI widening was applied, how it downgrades confidence, and how I should adjust leverage, entry, and stop placement as a result.',
-      );
+      const result = await runAgentE2EWithTimeoutRetry(GOLD_48H_QUERY);
 
       expect(result.toolsCalled).toContain('markov_distribution');
       expect(result.toolsCalled).toContain('polymarket_forecast');
-      expect(result.toolsCalled).toContain('forecast_arbitrator');
 
       const markovStart = findToolStartEvent(result, 'markov_distribution');
       expect(markovStart).toBeDefined();
@@ -325,14 +326,24 @@ describe('Agent E2E — basic financial query flows', () => {
       expect(forecastStart?.args.ticker).toBe('GLD');
       expect(forecastStart?.args.horizon_days).toBe(2);
 
-      const arbiterStart = findToolStartEvent(result, 'forecast_arbitrator');
-      expect(arbiterStart).toBeDefined();
-      expect(arbiterStart?.args.ticker).toBe('GLD');
-      expect(arbiterStart?.args.horizon_days).toBe(2);
-      expect(arbiterStart?.args).not.toHaveProperty('leverage');
-      expect(arbiterStart?.args.markov).toMatchObject({
-        structural_break: true,
+      // The router forces the arbitrator only on a material Markov/Polymarket disagreement or a Markov structural break
+      // (buildForcedGoldCombinedForecastArbiterArgs). Breaks need a significance test, so on most days neither holds; ask
+      // the router with this run's own tool results rather than requiring the call unconditionally.
+      const recordsBeforeArbiter = result.events.flatMap((event) => {
+        const end = event as Partial<ToolEndEvent>;
+        return end?.type === 'tool_end' && end.tool !== 'forecast_arbitrator'
+          ? [{ tool: end.tool!, args: end.args ?? {}, result: end.result ?? '' }]
+          : [];
       });
+      const arbiterArgs = buildForcedGoldCombinedForecastArbiterArgs(GOLD_48H_QUERY, recordsBeforeArbiter);
+      const arbiterStart = findToolStartEvent(result, 'forecast_arbitrator');
+      if (arbiterArgs) expect(arbiterStart).toBeDefined();
+      if (arbiterStart) {
+        expect(arbiterStart.args.ticker).toBe('GLD');
+        expect(arbiterStart.args.horizon_days).toBe(2);
+        expect(arbiterStart.args).not.toHaveProperty('leverage');
+        if (arbiterArgs?.markov?.structural_break) expect(arbiterStart.args.markov).toMatchObject({ structural_break: true });
+      }
 
       const arbiterErrors = result.events.filter(
         (event) => event && typeof event === 'object'
