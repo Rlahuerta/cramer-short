@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { isE2EExternalModelError, isRetryableE2EExternalModelError } from './e2e-helpers.js';
+import { isE2EExternalModelError, isE2EExternalModelFailure, isRetryableE2EExternalModelError } from './e2e-helpers.js';
 
 describe('isRetryableE2EExternalModelError', () => {
   it('does not retry E2E timeout failures', () => {
@@ -128,5 +128,23 @@ NO_TRADE — wait for a cleaner entry/stop setup.
   it('classifies bare model-unavailability failures as external model errors', () => {
     expect(isE2EExternalModelError('Model unavailable')).toBe(true);
     expect(isRetryableE2EExternalModelError('Model unavailable')).toBe(false);
+  });
+});
+
+describe('isE2EExternalModelFailure', () => {
+  const run = (answer: string, error?: boolean) => ({
+    answer,
+    toolsCalled: [],
+    events: [{ type: 'done', answer, toolCalls: [], iterations: 3, totalTime: 1, ...(error ? { error } : {}) }],
+    durationMs: 1,
+  }) as unknown as Parameters<typeof isE2EExternalModelFailure>[0];
+
+  it('does not treat a research answer that reports a data source\'s HTTP 403 as a model failure', () => {
+    // Live: social_sentiment reports "Reddit unavailable (HTTP 403)" and BitMEX's geo-block as "HTTP 403".
+    expect(isE2EExternalModelFailure(run('## BTC 7-day forecast\nSource problems: Reddit unavailable (HTTP 403).'))).toBe(false);
+  });
+
+  it('treats a run that ended in an error with a provider message as a model failure', () => {
+    expect(isE2EExternalModelFailure(run('Error: LLM request timed out after 120s. The model may be slow or unavailable.', true))).toBe(true);
   });
 });
