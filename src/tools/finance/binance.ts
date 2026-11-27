@@ -69,17 +69,51 @@ export async function fetchBinanceTicker24h(ticker: string): Promise<{
   }
 }
 
-export type BinanceInterval = '1m' | '1d' | '1w' | '1M';
-
 const KLINES_PAGE_LIMIT = 1000;
 const KLINES_MAX_PAGES = 5;
-// Upper bounds, so the clamped window below never holds more bars than the pages allow.
-const INTERVAL_MS: Record<BinanceInterval, number> = {
-  '1m': 60_000,
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+// Binance's native kline intervals. Upper bounds, so the clamped window below never holds more bars than the pages allow.
+const INTERVAL_MS = {
+  '1m': MINUTE_MS,
+  '3m': 3 * MINUTE_MS,
+  '5m': 5 * MINUTE_MS,
+  '15m': 15 * MINUTE_MS,
+  '30m': 30 * MINUTE_MS,
+  '1h': HOUR_MS,
+  '2h': 2 * HOUR_MS,
+  '4h': 4 * HOUR_MS,
+  '6h': 6 * HOUR_MS,
+  '8h': 8 * HOUR_MS,
+  '12h': 12 * HOUR_MS,
   '1d': MS_PER_DAY,
+  '3d': 3 * MS_PER_DAY,
   '1w': 7 * MS_PER_DAY,
   '1M': 31 * MS_PER_DAY,
-};
+} as const;
+
+export type BinanceInterval = keyof typeof INTERVAL_MS;
+
+const UNIT_MS = { minute: MINUTE_MS, day: MS_PER_DAY, week: 7 * MS_PER_DAY } as const;
+// Binance has no yearly klines: year bars are built from monthly ones.
+const BASE_INTERVAL = { minute: '1m', day: '1d', week: '1w', month: '1M', year: '1M' } as const;
+
+/**
+ * Kline interval for `multiplier` x `unit` bars: Binance's native one when it exists (60 minutes -> 1h,
+ * 3 days -> 3d, step 1), else the unit's base interval with step = multiplier, for the caller to keep
+ * every step-th bar.
+ */
+export function binanceKlineInterval(
+  unit: keyof typeof BASE_INTERVAL,
+  multiplier: number,
+): { interval: BinanceInterval; step: number } {
+  const n = Math.max(1, Math.round(multiplier));
+  const unitMs = (UNIT_MS as Record<string, number | undefined>)[unit];
+  // '1M' is only an upper bound (31 days), never an exact match.
+  const native = unitMs && (Object.keys(INTERVAL_MS) as BinanceInterval[])
+    .find((key) => key !== '1M' && INTERVAL_MS[key] === unitMs * n);
+  return native ? { interval: native, step: 1 } : { interval: BASE_INTERVAL[unit], step: n };
+}
 
 /**
  * Dated kline closes for [startMs, endMs], oldest first. Binance returns the oldest
@@ -121,7 +155,7 @@ export async function fetchBinanceCloses(
   return rows
     .map((row) => {
       const iso = new Date(row[0]).toISOString();
-      return { date: interval === '1m' ? iso : iso.slice(0, 10), close: parseFloat(row[4]) };
+      return { date: INTERVAL_MS[interval] < MS_PER_DAY ? iso : iso.slice(0, 10), close: parseFloat(row[4]) };
     })
     .filter((row) => Number.isFinite(row.close));
 }
