@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, appendFileSync } from 'fs';
-import { join } from 'path';
+import { readdir, unlink } from 'fs/promises';
+import { join, resolve } from 'path';
 import { createHash, randomBytes } from 'crypto';
 import { cramerShortPath } from '../utils/paths.js';
 import { annotateFinancialNumbers } from '../utils/finance/number-format.js';
@@ -47,6 +48,23 @@ export interface ToolUsageStatus {
   blockReason?: string;
 }
 
+const SCRATCHPAD_RETENTION_MS = 30 * 24 * 3_600_000;
+let scratchpadPruned = false;
+
+/**
+ * Delete run files dated more than 30 days before `nowMs`. Nothing reads old runs back; they are
+ * debugging history only. The date comes from the file name, so this costs one readdir, no stats.
+ */
+export async function pruneScratchpadDir(dir: string, nowMs: number): Promise<void> {
+  const cutoff = new Date(nowMs - SCRATCHPAD_RETENTION_MS).toISOString().slice(0, 10);
+  const names = await readdir(dir);
+  await Promise.all(
+    names
+      .filter((name) => /^\d{4}-\d{2}-\d{2}-\d{6}_.*\.jsonl$/.test(name) && name.slice(0, 10) < cutoff)
+      .map((name) => unlink(join(dir, name))),
+  );
+}
+
 /** Default tool limit configuration */
 const DEFAULT_LIMIT_CONFIG: ToolLimitConfig = {
   maxCallsPerTool: 3,
@@ -85,6 +103,11 @@ export class Scratchpad {
 
     if (!existsSync(this.scratchpadDir)) {
       mkdirSync(this.scratchpadDir, { recursive: true });
+    }
+    if (!scratchpadPruned) {
+      // Once per process, in the background, so start-up never waits on deletes.
+      scratchpadPruned = true;
+      void pruneScratchpadDir(resolve(this.scratchpadDir), Date.now()).catch(() => {});
     }
 
     const hash = createHash('md5').update(query).digest('hex').slice(0, 12);
