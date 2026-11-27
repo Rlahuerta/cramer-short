@@ -587,6 +587,15 @@ export async function runAgentE2E(
 }
 
 /**
+ * True when the run itself failed (its done event carries `error`) on a model-provider problem. A successful
+ * research answer can mention a data source's "HTTP 403" (Reddit, BitMEX's geo-block); that is not a model failure.
+ */
+export function isE2EExternalModelFailure(result: E2EResult): boolean {
+  const done = result.events.find((event) => event.type === 'done') as { error?: boolean } | undefined;
+  return done?.error === true && isE2EExternalModelError(result.answer);
+}
+
+/**
  * Retry whole-agent E2E runs only for transient provider backpressure.
  */
 export async function runAgentE2EWithTimeoutRetry(
@@ -598,7 +607,7 @@ export async function runAgentE2EWithTimeoutRetry(
   try {
     return await withRetry(async () => {
       const result = await runAgentE2E(query, runOpts);
-      if (isE2EExternalModelError(result.answer)) {
+      if (isE2EExternalModelFailure(result)) {
         throw new Error(result.answer);
       }
       return result;
