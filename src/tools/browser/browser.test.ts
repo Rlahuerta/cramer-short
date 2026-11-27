@@ -86,7 +86,7 @@ function makeBrowser(page: ReturnType<typeof makePage>, close = browserCloseMock
   };
 }
 
-const { _setBrowserLauncherForTest, browserTool, createBrowserRuntime, createBrowserTool, guardRoute } =
+const { _setBrowserLauncherForTest, browserHeadless, browserTool, createBrowserRuntime, createBrowserTool, guardRoute } =
   await import(`./browser.js?t=${nextTestId('module')}`) as typeof import('./browser.js');
 const { _setDnsLookupForTest } = await import('../fetch/url-guard.js');
 
@@ -94,7 +94,11 @@ function parseToolResult(result: string): Record<string, unknown> {
   return (JSON.parse(result) as { data: Record<string, unknown> }).data;
 }
 
+const originalHeadlessEnv = process.env.CRAMER_BROWSER_HEADLESS;
+
 beforeEach(() => {
+  // Pin the visible-window default so launch expectations do not depend on the test runner's TTY.
+  process.env.CRAMER_BROWSER_HEADLESS = '0';
   locatorCalls.length = 0;
   pageCalls.length = 0;
   browserCloseMock.mockClear();
@@ -111,6 +115,29 @@ afterEach(async () => {
   await browserTool.invoke({ action: 'close' });
   _setBrowserLauncherForTest();
   _setDnsLookupForTest();
+  if (originalHeadlessEnv === undefined) delete process.env.CRAMER_BROWSER_HEADLESS;
+  else process.env.CRAMER_BROWSER_HEADLESS = originalHeadlessEnv;
+});
+
+describe('browser window visibility', () => {
+  it('runs headless when the process has no TTY, e.g. a scheduled job', () => {
+    expect(browserHeadless({}, false)).toBe(true);
+  });
+
+  it('keeps a visible window in the interactive TUI', () => {
+    expect(browserHeadless({}, true)).toBe(false);
+  });
+
+  it('lets CRAMER_BROWSER_HEADLESS=0/1 override the TTY check', () => {
+    expect(browserHeadless({ CRAMER_BROWSER_HEADLESS: '1' }, true)).toBe(true);
+    expect(browserHeadless({ CRAMER_BROWSER_HEADLESS: '0' }, false)).toBe(false);
+  });
+
+  it('launches Chromium headless when CRAMER_BROWSER_HEADLESS=1', async () => {
+    process.env.CRAMER_BROWSER_HEADLESS = '1';
+    await browserTool.invoke({ action: 'navigate', url: 'https://example.com' });
+    expect(launchMock).toHaveBeenCalledWith(expect.objectContaining({ headless: true }));
+  });
 });
 
 describe('browser tool with mocked Playwright', () => {
