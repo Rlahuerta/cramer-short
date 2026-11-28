@@ -26,7 +26,7 @@ import { dayBlockCi, stitchCloses } from '../src/tools/finance/backtest/crypto-i
 import { interpolateSurvival } from '../src/tools/finance/markov-distribution.js';
 
 const ASSETS = ['BTC-USD', 'ETH-USD'] as const;
-type Asset = (typeof ASSETS)[number];
+export type Asset = (typeof ASSETS)[number];
 const HORIZONS = [1, 2, 3, 7, 14];
 const LEVELS = [0.9, 0.95, 0.99];
 const Z90 = 1.6448536;
@@ -38,9 +38,11 @@ const DVOL_FILE = join(FIXTURES, 'deribit-dvol-2021-2026.json');
 const ROWS = join(process.cwd(), '.cramer-short', 'mp-calibration', 'combined');
 
 interface Row { date: string; realized: number; p: number; lo: number[]; hi: number[]; dist: [number, number][] }
-interface Series { dates: string[]; closes: number[] }
+export interface Series { dates: string[]; closes: number[] }
 interface Fc { lo: number[]; hi: number[]; p: number }
-interface Case { asset: Asset; h: number; date: string; y: number; up: number; p0: number; sFc: number; sDv: number; row: Row }
+interface Case { asset: Asset; h: number; date: string; y: number; up: number; p0: number; sFc: number; sig: number[]; row: Row }
+/** A sigma for the h-day log return at an origin (undefined where the source has no value). */
+export interface SigmaSource { name: string; at: (asset: Asset, date: string, h: number) => number | undefined }
 
 export const sigmaOf = (r: Pick<Row, 'lo' | 'hi'>) => (Math.log(r.hi[0]!) - Math.log(r.lo[0]!)) / (2 * Z90);
 export const widthRatio = (sFc: number, sDv: number, c: number, w: number) => (sFc ** (1 - w) * (c * sDv) ** w) / sFc;
@@ -92,51 +94,68 @@ async function fetchDvol() {
   await Bun.write(DVOL_FILE, JSON.stringify({ source: 'Deribit public/get_volatility_index_data, 1D candle close (end of UTC day)', ...out }));
 }
 
-async function loadCases(): Promise<Case[]> {
-  const fx = async (n: string) => (await Bun.file(join(FIXTURES, n)).json()) as { tickers: Record<string, Series> };
-  const dvol = (await Bun.file(DVOL_FILE).json()) as Record<string, Series>;
+const fx = async (n: string) => (await Bun.file(join(FIXTURES, n)).json()) as { tickers: Record<string, Series> };
+/** Daily closes as the backtests stitch them: the 2021-2025 (BTC) or peer (ETH) fixture, then 2025-2026 from 2026. */
+export async function loadCloses(asset: Asset): Promise<Series> {
+  const early = (await fx(asset === 'BTC-USD' ? 'backtest-prices-2021-2025.json' : 'crypto-peer-prices.json')).tickers[asset]!;
+  return stitchCloses(early, (await fx('crypto-prices-2025-2026.json')).tickers[asset]!, '2026-01-01');
+}
+
+async function loadCases(sources: SigmaSource[], horizons: number[]): Promise<Case[]> {
   const cases: Case[] = [];
   for (const asset of ASSETS) {
-    const early = (await fx(asset === 'BTC-USD' ? 'backtest-prices-2021-2025.json' : 'crypto-peer-prices.json')).tickers[asset]!;
-    const c = stitchCloses(early, (await fx('crypto-prices-2025-2026.json')).tickers[asset]!, '2026-01-01');
+    const c = await loadCloses(asset);
     const close = new Map(c.dates.map((d, i) => [d, c.closes[i]!]));
-    const dv = dvol[asset.slice(0, 3)]!;
-    const dvAt = new Map(dv.dates.map((d, i) => [d, dv.closes[i]!]));
-    for (const h of HORIZONS) {
+    for (const h of horizons) {
       for (const row of JSON.parse(readFileSync(join(ROWS, `${asset}-${h}.json`), 'utf-8')) as Row[]) {
-        const p0 = close.get(row.date), v = dvAt.get(row.date);
-        if (p0 === undefined || v === undefined) continue;
+        const p0 = close.get(row.date), sig = sources.map((src) => src.at(asset, row.date, h));
+        if (p0 === undefined || sig.some((v) => v === undefined)) continue;
         cases.push({ asset, h, date: row.date, y: Math.log(row.realized), up: row.realized > p0 ? 1 : 0, p0,
-          sFc: sigmaOf(row), sDv: (v / 100) * Math.sqrt(h / 365), row });
+          sFc: sigmaOf(row), sig: sig as number[], row });
       }
     }
   }
   return cases;
 }
 
-async function score() {
-  const cases = await loadCases();
+async function dvolSource(): Promise<SigmaSource> {
+  const dvol = (await Bun.file(DVOL_FILE).json()) as Record<string, Series>;
+  const byCur = new Map(['BTC', 'ETH'].map((cur) => [cur, new Map(dvol[cur]!.dates.map((d, i) => [d, dvol[cur]!.closes[i]!]))]));
+  return { name: 'DVOL', at: (asset, date, h) => {
+    const v = byCur.get(asset.slice(0, 3))!.get(date);
+    return v === undefined ? undefined : (v / 100) * Math.sqrt(h / 365);
+  } };
+}
+
+/**
+ * Fit (source, c, w) per horizon on BTC origins resolved before FIT_END, score every origin from FIT_END against the
+ * shipped forecast and print the tables and the rule. w = 0 (the shipped forecast) wins ties.
+ */
+export async function scoreWidth(sources: SigmaSource[], horizons: number[], name: string) {
+  const cases = await loadCases(sources, horizons);
   const fitSet = cases.filter((x) => x.asset === 'BTC-USD' && plus(x.date, x.h) < FIT_END);
   const testSet = cases.filter((x) => x.date >= FIT_END);
-  const params = new Map<number, { c: number; w: number }>();
+  const candidate = (x: Case, p: { si: number; c: number; w: number }) =>
+    (p.w === 0 ? shipped(x.row) : rescale(x.row, x.p0, widthRatio(x.sFc, x.sig[p.si]!, p.c, p.w)));
+  const params = new Map<number, { si: number; c: number; w: number }>();
   console.log('Fitted per horizon (BTC, origins resolved before 2025-01-01):');
-  for (const h of HORIZONS) {
+  for (const h of horizons) {
     const fs = fitSet.filter((x) => x.h === h);
-    const isOf = (c: number, w: number) => mean(fs.map((x) => intervalScore(w === 0 ? shipped(x.row) : rescale(x.row, x.p0, widthRatio(x.sFc, x.sDv, c, w)), x.y)));
-    let best = { c: 1, w: 0, s: isOf(1, 0) };
+    const isOf = (p: { si: number; c: number; w: number }) => mean(fs.map((x) => intervalScore(candidate(x, p), x.y)));
+    let best = { si: 0, c: 1, w: 0, s: isOf({ si: 0, c: 1, w: 0 }) };
     const base = best.s;
-    for (const w of W_GRID) for (const c of C_GRID) { const s = isOf(c, w); if (s < best.s - 1e-12) best = { c, w, s }; }
+    for (const si of sources.keys()) for (const w of W_GRID) for (const c of C_GRID) {
+      const s = isOf({ si, c, w });
+      if (s < best.s - 1e-12) best = { si, c, w, s };
+    }
     params.set(h, best);
-    const ratio = mean(fs.map((x) => x.sDv / x.sFc));
-    console.log(`  h=${h}: n=${fs.length}, c=${best.c.toFixed(2)}, w=${best.w}, fit interval score ${best.s.toFixed(4)} vs shipped ${base.toFixed(4)}; mean sigma_dvol / sigma_fc ${ratio.toFixed(2)}`);
+    const ratios = sources.map((src, si) => `${src.name} ${mean(fs.map((x) => x.sig[si]! / x.sFc)).toFixed(2)}`).join(', ');
+    console.log(`  h=${h}: n=${fs.length}, source ${best.w === 0 ? '-' : sources[best.si]!.name}, c=${best.c.toFixed(2)}, w=${best.w}, fit interval score ${best.s.toFixed(4)} vs shipped ${base.toFixed(4)}; mean sigma / sigma_fc: ${ratios}`);
   }
 
   interface Pair { date: string; asset: Asset; h: number; y: number; up: number; c: Fc; s: Fc }
-  const pairs: Pair[] = testSet.map((x) => {
-    const { c, w } = params.get(x.h)!;
-    return { date: x.date, asset: x.asset, h: x.h, y: x.y, up: x.up, s: shipped(x.row),
-      c: w === 0 ? shipped(x.row) : rescale(x.row, x.p0, widthRatio(x.sFc, x.sDv, c, w)) };
-  });
+  const pairs: Pair[] = testSet.map((x) => ({ date: x.date, asset: x.asset, h: x.h, y: x.y, up: x.up, s: shipped(x.row),
+    c: candidate(x, params.get(x.h)!) }));
   const dIs = (ps: Pair[]) => mean(ps.map((x) => intervalScore(x.c, x.y) - intervalScore(x.s, x.y)));
   const dBr = (ps: Pair[]) => mean(ps.map((x) => (x.c.p - x.up) ** 2 - (x.s.p - x.up) ** 2));
   const cov = (ps: Pair[], k: 'c' | 's', i: number) => mean(ps.map((x) => inside(x[k], x.y, i)));
@@ -150,7 +169,7 @@ async function score() {
   console.log('\n| test set | n | interval score diff, candidate - shipped [95% CI] | coverage 90/95/99 candidate ; shipped | Brier diff |\n|---|---|---|---|---|');
   line('pooled (rule)', pairs);
   for (const a of ASSETS) line(a, pairs.filter((x) => x.asset === a));
-  for (const h of HORIZONS) line(`h = ${h}`, pairs.filter((x) => x.h === h));
+  for (const h of horizons) line(`h = ${h}`, pairs.filter((x) => x.h === h));
   for (const y of ['2025', '2026']) line(`year ${y}`, pairs.filter((x) => x.date.startsWith(y)));
   line('2026-07..11', pairs.filter((x) => x.date >= '2026-07-01'));
 
@@ -159,7 +178,7 @@ async function score() {
   const missOk = LEVELS.map((lv, i) => dayBlockCi(pairs, (ps) => Math.abs(cov(ps, 'c', i) - lv) - Math.abs(cov(ps, 's', i) - lv))[0] <= 0);
   const allShipped = [...params.values()].every((p) => p.w === 0);
   const checks: [string, boolean][] = [
-    ['DVOL used at some horizon (w > 0)', !allShipped],
+    [`${name} used at some horizon (w > 0)`, !allShipped],
     [`interval score CI upper < 0 (${sgn(isCi[1])})`, isCi[1] < 0],
     [`coverage CI contains nominal at 90/95/99 (${covOk.join('/')})`, covOk.every(Boolean)],
     [`no level's |coverage - nominal| worsens significantly (${missOk.join('/')})`, missOk.every(Boolean)],
@@ -167,13 +186,13 @@ async function score() {
   ];
   console.log('\nRule:');
   for (const [label, ok] of checks) console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${label}`);
-  console.log(`Verdict: DVOL ${checks.every(([, ok]) => ok) ? 'PASSES' : 'fails'}`);
+  console.log(`Verdict: ${name} ${checks.every(([, ok]) => ok) ? 'PASSES' : 'fails'}`);
 }
 
 if (import.meta.main) {
   const cmd = process.argv[2];
   if (cmd === 'fetch') await fetchDvol();
-  else if (cmd === 'score') await score();
+  else if (cmd === 'score') await scoreWidth([await dvolSource()], HORIZONS, 'DVOL');
   else throw new Error('usage: fetch | score');
   process.exit(0);
 }
