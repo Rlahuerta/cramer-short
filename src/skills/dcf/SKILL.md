@@ -22,6 +22,7 @@ parameters:
     max: 0.10
   years:
     type: number
+    integer: true
     description: "DCF projection horizon in years"
     default: 5
     min: 1
@@ -29,6 +30,13 @@ parameters:
 ---
 
 # DCF Valuation Skill
+
+## Evidence checks
+
+Check a one-off cash flow against the issuer’s 10-K, accession, currency and period. Compare the reverse DCF growth assumption with guidance and explain material divergence from RIM. Recall earlier assumptions under the “dcf” namespace, peer multiples under `peer-comparison` and risks under `short-thesis` separately when available. Skip persistence if memory is disabled.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
 
 This skill orchestrates typed valuation tools. **Do not compute DCF, RIM, or
 sensitivity grids in prose.** Call the named tools; they return the numbers and
@@ -153,7 +161,7 @@ overstates the tax shield and understates WACC.
 
 ## Step 2: Derive FCF Growth Rate
 
-Calculate the {{years}}-year FCF CAGR from the cash flow history. This value
+Use a historical window of up to five years for FCF CAGR. Count actual annual intervals between comparable positive observations, independently of forecast years. This value
 feeds the `dcf_valuation` tool as `growth_rate`.
 
 **Cross-validate with:** `free_cash_flow_growth` (YoY), `revenue_growth`, and
@@ -195,7 +203,7 @@ wacc_inputs({
 ```
 
 **Override rules:**
-- `{{wacc}}` parameter provided → use it as `wacc` directly in `dcf_valuation`
+- `{{wacc}}` explicitly marked (override) → use it as `wacc` directly in `dcf_valuation`
   and `reverse_dcf` (skip the tool-computed value). The `wacc_inputs` call is
   still made so the `betaSource` and `ke` fields are available for Step 8.
 
@@ -268,7 +276,7 @@ rim_valuation({
   ticker: "[TICKER]",
   cost_of_equity: [ke from wacc_inputs output, not WACC — RIM discounts at Ke],
   beginning_book_value: [book value of equity from latest balance sheet],
-  projected_net_income: [5–{{years}} years of net income projections; use analyst EPS × diluted_shares, or extrapolate current net income at growth_rate with the same 5% annual decay used in Step 4],
+  projected_net_income: [exactly {{years}} years of net income projections; use analyst EPS × diluted_shares, or extrapolate current net income at growth_rate with the same 5% annual decay used in Step 4],
   terminal_growth_rate: {{terminal_growth_rate}},
   diluted_shares: [from Step 4]
 })
@@ -372,7 +380,7 @@ Two distinct checks:
 Append a structured summary of the analysis to memory so the same
 assumptions can be recalled (and re-used or challenged) in future sessions.
 
-Call `store_financial_insight`:
+Only if memory is enabled and storage is permitted, call `store_financial_insight`.
 
 ```
 store_financial_insight({

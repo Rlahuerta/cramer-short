@@ -1,3 +1,4 @@
+import { authorizeSearch } from '../search/policy.js';
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import { TavilySearch } from '@langchain/tavily';
 import { z } from 'zod';
@@ -23,6 +24,7 @@ export const tavilySearch = new DynamicStructuredTool({
     query: z.string().max(10_000).describe('The search query to look up on the web'),
   }),
   func: async (input) => {
+    authorizeSearch(input.query);
     try {
       const result = await getTavilyClient().invoke({ query: input.query });
       const { parsed, urls } = parseSearchResults(result);

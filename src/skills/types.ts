@@ -13,6 +13,7 @@ export interface SkillParameter {
   description: string;
   default?: number | string | boolean;
   /** Only valid when type is 'number' */
+  integer?: boolean;
   min?: number;
   /** Only valid when type is 'number' */
   max?: number;

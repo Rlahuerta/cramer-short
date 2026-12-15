@@ -1,3 +1,6 @@
+import { evidenceFallback, verifyInlineLinks } from './skill-evidence.js';
+import { discoverSkills } from '../skills/registry.js';
+import { isScopedResearch, memoryAllowed } from '../utils/memory-policy.js';
 import { AIMessage } from '@langchain/core/messages';
 import { StructuredToolInterface } from '@langchain/core/tools';
 import { callLlm, streamCallLlm, getLlmCallTimeoutMs, DEFAULT_MODEL } from '../model/llm.js';
@@ -214,6 +217,7 @@ export class Agent {
     config: AgentConfig,
     tools: StructuredToolInterface[],
     systemPrompt: string,
+    private readonly skills: ReturnType<typeof discoverSkills>,
   ) {
     this.model = config.model ?? DEFAULT_MODEL;
     this.maxIterations = config.maxIterations ?? getSetting<number>('maxIterations', DEFAULT_MAX_ITERATIONS);
@@ -224,7 +228,7 @@ export class Agent {
     });
     this.systemPrompt = systemPrompt;
     this.signal = config.signal;
-    this.memoryEnabled = config.memoryEnabled ?? true;
+    this.memoryEnabled = memoryAllowed(config.memoryEnabled);
     this.getMemoryManager = getMemoryManagerFactory(config);
     this.thinkEnabled = config.thinkEnabled;
   }
@@ -234,8 +238,10 @@ export class Agent {
    */
   static async create(config: AgentConfig = {}): Promise<Agent> {
     const model = config.model ?? DEFAULT_MODEL;
-    const memoryEnabled = config.memoryEnabled ?? true;
+    const memoryEnabled = memoryAllowed(config.memoryEnabled);
+    const skills = discoverSkills();
     const registryOptions = {
+      skills,
       watchlistEntries: config.watchlistEntries,
       memoryEnabled,
       excludeTools: config.excludeTools,
@@ -267,8 +273,9 @@ export class Agent {
       memoryContext,
       config.toolDescriptionsOverride ?? buildToolDescriptions(model, registryOptions),
       memoryEnabled,
+      skills,
     );
-    return new Agent(config, tools, systemPrompt);
+    return new Agent(config, tools, systemPrompt, skills);
   }
 
   /**
@@ -347,17 +354,23 @@ export class Agent {
     }
 
     // Auto-inject Polymarket prediction market context for detected asset signals
-    promptContext = await injectPolymarketContext(query, promptContext, {
-      extractSignals: (text) => extractSignalsFn(text),
-      fetchMarkets: (q, limit) => fetchPolymarketMarkets(q, limit),
-    });
+    if (!ctx.searchPolicy?.offline) {
+      promptContext = await injectPolymarketContext(query, promptContext, {
+        extractSignals: (text) => extractSignalsFn(text),
+        fetchMarkets: async (q, limit) => {
+          const markets = await fetchPolymarketMarkets(q, limit);
+          ctx.markets?.push(...markets.filter(m => !m.closed && m.active !== false));
+          return markets;
+        },
+      });
+    }
 
     // Every iteration prompt is rebuilt on top of this context so follow-ups keep their referent.
     if (promptContext !== query) ctx.promptContext = promptContext;
     const initialPrompt = forecastLabRouter.injectRoutingHint(promptContext, forecastLabRoutingHint);
     let currentPrompt = initialPrompt;
 
-    const explicitlyRequestedSkill = detectExplicitSkillRequest(query);
+    const explicitlyRequestedSkill = detectExplicitSkillRequest(query, this.skills);
 
     // Cap retries for the sequential_thinking compliance reminder to avoid
     // an infinite loop when a model persistently ignores the instruction.
@@ -367,10 +380,13 @@ export class Agent {
     // 10-15 thoughts on complex queries, leaving no budget for actual research.
     const MAX_SEQUENTIAL_THOUGHTS = 6;
 
-    if (explicitlyRequestedSkill) {
+    if (explicitlyRequestedSkill && this.skills.find(s => s.name === explicitlyRequestedSkill)?.parameters) {
+      runState.sequentialThinkingUsed = true;
+      currentPrompt += `\nInvoke ${explicitlyRequestedSkill} first with the subject in args and explicit user overrides in params.`;
+    } else if (explicitlyRequestedSkill) {
       for await (const event of this.toolExecutor.executeTool(
         'skill',
-        { skill: explicitlyRequestedSkill },
+        { skill: explicitlyRequestedSkill, args: query },
         ctx,
       )) {
         yield event;
@@ -387,6 +403,8 @@ export class Agent {
     let stoppedOnRepeatedFailures = false;
     // A model that re-requests a skill it already has gets told so once before the loop-breaker stops the run.
     let skillRepeatNoted = false;
+    let attemptedMissingSkills = false;
+    let attemptedMissingEvidence = false;
     let modelFailure: string | null = null;
 
     // Main agent loop
@@ -472,15 +490,27 @@ export class Agent {
         const missingSubSkills = fullAnalysisCall
           ? FULL_ANALYSIS_SUB_SKILLS.filter((skill) => !ctx.scratchpad.hasExecutedSkill(skill))
           : [];
-        if (fullAnalysisCall && missingSubSkills.length > 0) {
-          // Load what the model skipped rather than accept a report written without it. A loaded skill counts as
-          // executed even when it errors, so this turns a report back at most once.
+        if (fullAnalysisCall && missingSubSkills.length > 0 && !attemptedMissingSkills) {
+          attemptedMissingSkills = true;
+          // Load what the model skipped rather than accept a report written without it. Retry only once.
           for (const skill of missingSubSkills) {
             yield* this.toolExecutor.executeTool('skill', { skill, args: fullAnalysisCall.args.args }, ctx);
           }
           currentPrompt = this.iterationPrompt(ctx, query, forecastLabRoutingHint)
             + `\n\n[SYSTEM NOTE: Your report was not accepted. The full-analysis skill needs the ${missingSubSkills.join(', ')} sub-skills, which you had not loaded; their instructions are now loaded above. Follow their steps and call the data tools they list, then write the full report.]`;
           continue;
+        }
+
+        if (fullAnalysisCall && !attemptedMissingEvidence && ctx.iteration < this.maxIterations) {
+          const gaps = evidenceFallback(ctx.scratchpad.getToolCallRecords(), query);
+          if (gaps) {
+            attemptedMissingEvidence = true;
+            currentPrompt = this.iterationPrompt(ctx, query, forecastLabRoutingHint) +
+              `\n${gaps}\nUse the remaining budget to fetch missing evidence for the requested subject. ` +
+              'Use get_financials for matched peer periods, read_filings for dated risks, dcf_valuation for DCF ' +
+              'and markov_distribution for a supported horizon. Respect abstentions. Do not retry failed calls unchanged.';
+            continue;
+          }
         }
 
         if (shouldForceCryptoForecastTools(query, ctx.scratchpad.getToolCallRecords())) {
@@ -1317,12 +1347,15 @@ export class Agent {
     const toolCalls = ctx.scratchpad.getToolCallRecords();
     const warningPrefix = buildDistributionWarningPrefix(ctx.query, toolCalls);
     const disagreementPrefix = buildForecastDisagreementPrefix(ctx.query, toolCalls);
+    const sourceUrls = ctx.scratchpad.collectSourceUrls();
+    const guarded = toolCalls.some(c => c.tool === 'skill' || c.tool === 'web_search' || c.tool === 'web_fetch');
+    const blocked = evidenceFallback(toolCalls, ctx.query, ctx.markets);
     const baseText = stripThinkingTags(fallbackText);
     const prefixText = `${warningPrefix ?? ''}${disagreementPrefix ?? ''}`;
     // With a prompt to synthesize from, a lone prefix is not an answer: it leads the synthesized text instead.
-    const text = baseText
+    const text = blocked ?? (baseText
       ? ensureStructuredDensityTable(`${prefixText}${baseText}`, ctx.query, toolCalls)
-      : currentPrompt ? '' : prefixText;
+      : currentPrompt ? '' : prefixText);
     const CHUNK_SIZE = 6;
     let failure: string | null = null;
 
@@ -1332,13 +1365,13 @@ export class Agent {
       for (let i = 0; i < text.length; i += CHUNK_SIZE) {
         const chunk = text.slice(i, i + CHUNK_SIZE);
         streamedAnswer += chunk;
-        yield { type: 'answer_chunk', chunk } as AnswerChunkEvent;
+        if (!guarded) yield { type: 'answer_chunk', chunk } as AnswerChunkEvent;
       }
     } else if (currentPrompt) {
       for (let i = 0; i < prefixText.length; i += CHUNK_SIZE) {
         const chunk = prefixText.slice(i, i + CHUNK_SIZE);
         streamedAnswer += chunk;
-        yield { type: 'answer_chunk', chunk } as AnswerChunkEvent;
+        if (!guarded) yield { type: 'answer_chunk', chunk } as AnswerChunkEvent;
       }
       // No pre-existing answer (e.g. max-iterations synthesis) — request a
       // fresh streaming response. Apply a hard timeout so we never hang.
@@ -1360,7 +1393,7 @@ export class Agent {
           })) {
             synthesized += chunk;
             streamedAnswer += chunk;
-            yield { type: 'answer_chunk', chunk } as AnswerChunkEvent;
+            if (!guarded) yield { type: 'answer_chunk', chunk } as AnswerChunkEvent;
           }
         }
         if (!synthesized) failure = 'model returned an empty answer';
@@ -1379,18 +1412,20 @@ export class Agent {
             `**[Research interrupted — ${failure}]**\n\n` +
             'Raw research data gathered:\n\n' +
             toolSummary.slice(0, 3000);
-          yield { type: 'answer_chunk', chunk: fallback } as AnswerChunkEvent;
+          if (!guarded) yield { type: 'answer_chunk', chunk: fallback } as AnswerChunkEvent;
           streamedAnswer += fallback;
         }
       }
     }
 
-    // Append a Sources footer when the answer used web searches or structured
-    // financial tools that returned source URLs. Skipped for empty answers and
-    // when the answer already contains a markdown link (model cited inline).
-    const sourceUrls = ctx.scratchpad.collectSourceUrls();
-    if (streamedAnswer && sourceUrls.length > 0 && !streamedAnswer.includes('](http')) {
-      const footer = buildSourcesFooter(sourceUrls);
+    if (guarded) {
+      streamedAnswer = verifyInlineLinks(streamedAnswer, sourceUrls);
+      if (streamedAnswer) yield { type: 'answer_chunk', chunk: streamedAnswer } as AnswerChunkEvent;
+    }
+    // Add retrieved sources not already linked inline.
+    const uncited = sourceUrls.filter(url => !streamedAnswer.includes('](' + url + ')'));
+    if (streamedAnswer && uncited.length > 0) {
+      const footer = buildSourcesFooter(uncited);
       streamedAnswer += footer;
       yield { type: 'answer_chunk', chunk: footer } as AnswerChunkEvent;
     }
@@ -1423,7 +1458,7 @@ export class Agent {
 
     if (estimatedContextTokens > getContextThreshold()) {
       if (
-        this.memoryEnabled &&
+        this.memoryEnabled && !ctx.scratchpad.getToolCallRecords().some(isScopedResearch) &&
         shouldRunMemoryFlush({
           estimatedContextTokens,
           alreadyFlushed: memoryFlushState.alreadyFlushed,
@@ -1486,7 +1521,7 @@ export class Agent {
     const records = ctx.scratchpad.getToolCallRecords();
     const fresh = records.slice(state.flushedToolResults);
     state.flushedToolResults = records.length;
-    if (fresh.length === 0) return;
+    if (fresh.length === 0 || records.some(isScopedResearch)) return;
     yield { type: 'memory_flush', phase: 'start' };
     const flushResult = await this.runMemoryFlushSafely({
       model: this.model,

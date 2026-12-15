@@ -11,6 +11,13 @@ description: >
 
 # Full Analysis Skill
 
+## Evidence checks
+
+Share verified issuer filings across the four sections. Search for a guidance amendment only if it resolves a conflict. Require dated filings for the bear case, aligned peer financials, a typed valuation and a canonical forecast. Separate valuation and trading horizons. Issue a partial report listing missing evidence and withhold a combined rating when coverage is incomplete.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 ## Purpose
 Orchestrate four sub-skills into a single, well-structured investment report.
 Each sub-skill is invoked in sequence, and its findings feed the next stage.
@@ -87,7 +94,7 @@ Follow the `probability_assessment` skill loaded above, for the ticker (or the c
 question, e.g., "Will AAPL trade above its DCF fair value in 12 months?").
 
 Follow every step in that skill exactly. Key outputs to capture:
-- Weighted probability for the bull scenario
+- Canonical probability for the matched event if available, otherwise the abstention reason
 - Signal breakdown (Polymarket, analyst consensus, sentiment, base rate)
 - Confidence level (low / medium / high) and key uncertainty drivers
 
@@ -155,14 +162,14 @@ Top risks:
 ## 5. Probability Assessment
 **Central question:** Will [TICKER] outperform / reach $X in [horizon]?
 
-| Signal | Reading | Weight | Bull Contribution |
-|--------|---------|--------|-------------------|
-| Polymarket | X% | X% | +X pp |
-| Analyst consensus | X/5 | X% | +X pp |
-| Social sentiment | X/100 | X% | +X pp |
-| Historical base rate | X% | X% | +X pp |
+| Signal | Reading | Horizon | Source and date |
+|--------|---------|---------|-----------------|
+| Matched prediction market | YES probability or unavailable | Settlement | Resolution rules |
+| Canonical forecast | Probability or abstention | Forecast period | Tool diagnostics |
+| Historical base rate | Observed frequency | Sample period | Dataset |
 
-**Weighted bull probability: X% ± Y%** (confidence: low / medium / high)
+Keep context-only signals separate. Never assign weights or infer odds from unrelated events.
+For a partial report omit the overall verdict and name the missing evidence.
 
 ---
 

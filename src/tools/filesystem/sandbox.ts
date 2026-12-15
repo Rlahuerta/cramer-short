@@ -28,6 +28,10 @@ export async function assertSandboxPath(params: {
 }): Promise<{ resolved: string; relative: string }> {
   const root = params.root ?? params.cwd;
   const resolved = resolveSandboxPath({ filePath: params.filePath, cwd: params.cwd, root });
+  // Only the dedicated memory tools may access these managed files.
+  if (/(?:^|[\\/])\.cramer-short[\\/](memory|messages)(?:[\\/]|$)/i.test(resolved.resolved)) {
+    throw new Error('Access denied: managed memory path');
+  }
   await assertNoSymlink(resolved.relative, resolvePath(root));
   return resolved;
 }

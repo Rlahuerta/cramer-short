@@ -1,5 +1,7 @@
+import { memoryAllowed } from '../utils/memory-policy.js';
 import { MemoryDatabase } from './database.js';
 import { createEmbeddingClient } from './embeddings.js';
+import { hashContent, parseSessionTranscripts } from './session-files.js';
 import { MemoryIndexer } from './indexer.js';
 import { hybridSearch } from './search.js';
 import { MemoryStore } from './store.js';
@@ -64,6 +66,18 @@ export class MemoryManager {
 
   static get(): Promise<MemoryManager> {
     if (MemoryManager.instance) {
+      const current = resolveConfig();
+      const old = MemoryManager.instance;
+      if (current.enabled !== old.config.enabled || current.indexSessions !== old.config.indexSessions ||
+          current.embeddingProvider !== old.config.embeddingProvider || current.embeddingModel !== old.config.embeddingModel) {
+        old.indexer?.stopWatching();
+        old.config.enabled = false;
+        old.db?.close();
+        old.db = null;
+        old.financialStore = null;
+        MemoryManager.instance = null;
+        return MemoryManager.get();
+      }
       return Promise.resolve(MemoryManager.instance);
     }
     if (!MemoryManager.init) {
@@ -88,7 +102,7 @@ export class MemoryManager {
   private constructor(private readonly config: MemoryRuntimeConfig) {}
 
   async initialize(): Promise<void> {
-    if (!this.config.enabled) {
+    if (!memoryAllowed(this.config.enabled)) {
       return;
     }
     if (this.db) {
@@ -96,6 +110,8 @@ export class MemoryManager {
     }
 
     await this.store.ensureDirectoryExists();
+    // Recover an interrupted multi-file publication before indexing either file.
+    await this.store.recoverPendingDream();
     const client = createEmbeddingClient({
       provider: this.config.embeddingProvider,
       model: this.config.embeddingModel,
@@ -149,13 +165,14 @@ export class MemoryManager {
   }
 
   getUnavailableReason(): string | null {
-    if (!this.config.enabled) {
+    if (!memoryAllowed(this.config.enabled)) {
       return 'Memory is disabled in settings.';
     }
     return this.initError;
   }
 
   async sync(options?: { force?: boolean }): Promise<void> {
+    if (!memoryAllowed(this.config.enabled)) return;
     await this.initialize();
     if (!this.indexer) {
       return;
@@ -164,6 +181,7 @@ export class MemoryManager {
   }
 
   async search(query: string, options?: MemorySearchOptions): Promise<MemorySearchResult[]> {
+    if (!memoryAllowed(this.config.enabled)) return [];
     await this.initialize();
     if (!this.db || !this.indexer) {
       return [];
@@ -176,7 +194,7 @@ export class MemoryManager {
       provider: this.config.embeddingProvider,
       model: this.config.embeddingModel,
     });
-    return hybridSearch({
+    const results = await hybridSearch({
       db: this.db,
       embeddingClient: client,
       query,
@@ -190,46 +208,82 @@ export class MemoryManager {
       temporalDecay: this.config.temporalDecay,
       mmr: this.config.mmr,
     });
+    if (!memoryAllowed(this.config.enabled)) return [];
+    return results.flatMap(result => {
+      if (result.contentSource !== 'sessions') return [result];
+      const ref = this.indexer?.sessionReference(result.startLine, result.endLine);
+      return ref && this.sessionsAllowed() ? [{ ...result, ...ref }] : [];
+    });
+  }
+
+  private sessionsAllowed(): boolean {
+    return this.config.indexSessions && getSetting<MemorySettings>('memory', {})?.indexSessions !== false;
   }
 
   async get(options: MemoryReadOptions): Promise<MemoryReadResult> {
+    if (!memoryAllowed(this.config.enabled)) throw new Error('Memory is disabled.');
     await this.initialize();
-    return this.store.readLines(options);
+    if (!options.path.startsWith('session:')) return this.store.readLines(options);
+    if (!this.sessionsAllowed()) throw new Error('Session indexing is disabled');
+    const ref = this.indexer?.resolveReference(options.path);
+    if (!ref) throw new Error('Stale session reference. Search again.');
+    const entries = this.db!.eligibleSessions(await parseSessionTranscripts(this.store.getChatHistoryPath()));
+    if (hashContent(JSON.stringify(entries)) !== ref.version) throw new Error('Stale session reference. Search again.');
+    const { start, end } = ref;
+    const text = entries.map(e => e.content).join('\n\n').split('\n');
+    if (start < 1 || end < start || end > text.length) throw new Error('Invalid session range');
+    const from = Math.max(start, options.from ?? start);
+    return { path: options.path, text: text.slice(from - 1, Math.min(end, from - 1 + (options.lines ?? end))).join('\n') };
   }
 
   async appendLongTermMemory(text: string): Promise<void> {
+    if (!memoryAllowed(this.config.enabled)) throw new Error('Memory is disabled.');
     await this.initialize();
     await this.store.appendMemoryFile('MEMORY.md', text);
     this.indexer?.markDirty();
   }
 
   async appendDailyMemory(text: string): Promise<void> {
+    if (!memoryAllowed(this.config.enabled)) throw new Error('Memory is disabled.');
     await this.initialize();
     await this.store.appendMemoryFile(this.getTodayFileName(), text);
     this.indexer?.markDirty();
   }
 
-  async editMemory(file: string, oldText: string, newText: string): Promise<boolean> {
+  async previewFile(file: string) {
+    if (!memoryAllowed(this.config.enabled)) throw new Error('Memory is disabled.');
+    const path = this.resolveFileAlias(file);
+    return { path, version: await this.store.version(path) };
+  }
+
+  async editMemory(file: string, oldText: string, newText: string, version?: string): Promise<boolean> {
+    if (!memoryAllowed(this.config.enabled)) throw new Error('Memory is disabled.');
     await this.initialize();
     const resolved = this.resolveFileAlias(file);
-    const result = await this.store.editInMemoryFile(resolved, oldText, newText);
+    const result = await this.store.editInMemoryFile(resolved, oldText, newText, version);
     if (result) {
       this.indexer?.markDirty();
+      await this.indexer?.sync();
     }
     return result;
   }
 
-  async deleteMemory(file: string, textToDelete: string): Promise<boolean> {
+  async deleteMemory(file: string, textToDelete: string, version?: string): Promise<boolean> {
+    if (!memoryAllowed(this.config.enabled)) throw new Error('Memory is disabled.');
     await this.initialize();
     const resolved = this.resolveFileAlias(file);
-    const result = await this.store.deleteFromMemoryFile(resolved, textToDelete);
+    const result = await this.store.deleteFromMemoryFile(resolved, textToDelete, version);
     if (result) {
+      this.db?.excludeSessionCopy(textToDelete);
+      this.db?.purgeSessions();
       this.indexer?.markDirty();
+      await this.indexer?.sync();
     }
     return result;
   }
 
   async appendMemory(file: string, content: string): Promise<void> {
+    if (!memoryAllowed(this.config.enabled)) throw new Error('Memory is disabled.');
     await this.initialize();
     const resolved = this.resolveFileAlias(file);
     await this.store.appendMemoryFile(resolved, content);
@@ -237,17 +291,19 @@ export class MemoryManager {
   }
 
   async listFiles(): Promise<string[]> {
+    if (!memoryAllowed(this.config.enabled)) return [];
     await this.initialize();
     return this.store.listMemoryFiles();
   }
 
   async loadSessionContext(): Promise<MemorySessionContext> {
+    if (!memoryAllowed(this.config.enabled)) return { filesLoaded: [], text: '', tokenEstimate: 0 };
     await this.initialize();
     const base = await this.store.loadSessionContext(this.config.maxSessionContextTokens);
 
     if (!this.db) return base;
 
-    const recentInsights = this.db.loadRecentInsights(10).filter((row) => !isInsightRowExpired(row));
+    const recentInsights = this.db.loadRecentInsights(-1, true).filter((row) => !isInsightRowExpired(row)).slice(0, 10);
     if (recentInsights.length === 0) return base;
 
     const lines = recentInsights.map((r) => {
@@ -287,6 +343,6 @@ export class MemoryManager {
 
   /** Returns the financial memory store, or null if the database is not available. */
   getFinancialStore(): FinancialMemoryStore | null {
-    return this.financialStore;
+    return memoryAllowed(this.config.enabled) ? this.financialStore : null;
   }
 }

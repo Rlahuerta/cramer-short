@@ -125,3 +125,11 @@ describe('partitionRepeatedFailingToolCalls', () => {
     expect(skipped).toHaveLength(0);
   });
 });
+
+it('permits a corrected skill and a second subject while coalescing exact duplicates', () => {
+  const earlier = [record('skill', { skill: 'dcf', args: 'ABC', params: { wacc: 0.99 } }, 'Error: invalid')];
+  const calls = ['ABC', 'XYZ', 'ABC'].map((args, index) => ({
+    name: 'skill', id: String(index), args: { skill: 'dcf', args, params: { wacc: 0.11 } },
+  }));
+  expect(partitionRepeatedFailingToolCalls(new AIMessage({ content: '', tool_calls: calls }), earlier).executable).toHaveLength(2);
+});

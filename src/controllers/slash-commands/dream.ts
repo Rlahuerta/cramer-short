@@ -1,3 +1,4 @@
+import { memoryAllowed } from '../../utils/memory-policy.js';
 import { runDream, shouldRunDream } from '../../memory/dream.js';
 import { MemoryStore } from '../../memory/store.js';
 import type { TuiStateController } from '../tui-state-controller.js';
@@ -8,6 +9,10 @@ export async function handleDreamSlashCommand(query: string, tuiState: TuiStateC
     return false;
   }
 
+  if (!memoryAllowed()) {
+    tuiState.setStatus('Memory is disabled.');
+    return true;
+  }
   // --- /dream show — show dream status without running ---
   if (query.trim() === '/dream show' || query.trim() === '/dream status') {
     const dreamStore = new MemoryStore();

@@ -55,9 +55,9 @@ function hasProbabilitySummaryTable(text: string): boolean {
   const hasSummaryHeading = /summary table|probability summary/i.test(text);
   const hasSignalColumn = /\bSignal\b/i.test(text);
   const hasProbabilityColumn = /\bProbability\b|P\(Higher\)|P\(up\)|Prob(?:ability)?|YES\s*Prob(?:ability)?/i.test(text);
-  const hasWeightColumn = /\bWeight\b/i.test(text);
+  const hasSourceColumn = /\bSource\b/i.test(text);
   const hasMarkdownTable = /\|.*\|.*\|/.test(text);
-  return (hasSummaryHeading || hasMarkdownTable) && hasSignalColumn && hasProbabilityColumn && hasWeightColumn;
+  return (hasSummaryHeading || hasMarkdownTable) && hasSignalColumn && hasProbabilityColumn && hasSourceColumn;
 }
 
 describe('probability_assessment skill E2E', () => {
@@ -170,10 +170,9 @@ describe('probability_assessment skill E2E', () => {
 
   // ── 4. Probability summary table ───────────────────────────────────────────
 
-  e2eIt('answer contains probability summary table with Signal, Probability, Weight columns', () => {
+  e2eIt('answer contains probability summary table with Signal, Probability, Source columns', () => {
     expect(hasProbabilitySummaryTable(answer)).toBe(true);
-    // Combined row must be present
-    expect(answer.toLowerCase()).toMatch(/combined|weighted/);
+    expect(answer.toLowerCase()).toMatch(/horizon|expiry|deadline/);
     // At least one percentage value (allow decimal values and unicode spacing before %)
     expect(answer).toMatch(/\d+(?:\.\d+)?\s*[%％]/u);
   });

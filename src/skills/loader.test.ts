@@ -17,3 +17,9 @@ describe('parseSkillFile', () => {
     });
   }
 });
+
+it('rejects invalid defaults and undeclared parameter placeholders', () => {
+  const header = '---\nname: demo\ndescription: Demo\n';
+  expect(() => parseSkillFile(header + 'parameters:\n  years: {type: number, description: years, min: 1, default: 0}\n---\nbody', '/demo', 'builtin')).toThrow();
+  expect(() => parseSkillFile(header + '---\n{{unknown}}', '/demo', 'builtin')).toThrow();
+});

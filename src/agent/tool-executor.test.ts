@@ -1078,3 +1078,40 @@ describe('AgentToolExecutor — per-tool timeout', () => {
     expect(events.some((e) => e.type === 'tool_end')).toBe(true);
   });
 });
+
+it('refuses web dispatch on offline runs even with a custom tool', async () => {
+  const calls = mock(async () => 'web result');
+  const tool = new DynamicStructuredTool({
+    name: 'web_search', description: 'web fixture', schema: z.object({ query: z.string() }), func: calls,
+  });
+  const executor = new AgentToolExecutor(new Map([['web_search', tool]]));
+  const events = await drainEvents(executor.executeTool('web_search', { query: 'ABC' }, createRunContext('offline only')));
+  expect(calls).not.toHaveBeenCalled();
+  expect(events.some(event => event.type === 'tool_error')).toBe(true);
+});
+
+it('requires a new approval for every deletion and binds the approved file version', async () => {
+  const { MemoryManager } = await import('../memory/index.js');
+  const { memoryUpdateTool } = await import('../tools/memory/memory-update.js');
+  const remove = mock(async (..._args: unknown[]) => true);
+  const spy = spyOn(MemoryManager, 'get').mockResolvedValue({
+    previewFile: async () => ({ path: 'MEMORY.md', version: 'v1' }), deleteMemory: remove,
+  } as never);
+  try {
+    let count = 0;
+    const executor = new AgentToolExecutor(new Map([['memory_update', memoryUpdateTool]]), undefined,
+      async ({ args }) => {
+        expect(args.path).toBe('delete MEMORY.md');
+        return ++count === 1 ? 'allow-session' : 'deny';
+      });
+    const ctx = makeCtx();
+    for (const old_text of ['first', 'second']) {
+      await drainEvents(executor.executeTool('memory_update', { action: 'delete', old_text }, ctx));
+    }
+    expect(count).toBe(2);
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove.mock.calls[0]).toEqual(['MEMORY.md', 'first', 'v1']);
+  } finally {
+    spy.mockRestore();
+  }
+});

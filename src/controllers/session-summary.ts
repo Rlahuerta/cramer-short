@@ -1,3 +1,4 @@
+import { memoryAllowed } from '../utils/memory-policy.js';
 import { callLlm } from '../model/llm.js';
 import { MemoryManager } from '../memory/index.js';
 
@@ -9,10 +10,11 @@ import { MemoryManager } from '../memory/index.js';
  * is trivially short.
  */
 export async function writeSessionDailySummary(
-  history: { query: string; answer: string }[],
+  history: { query: string; answer: string; excludeFromMemorySummary?: boolean }[],
   model: string,
 ): Promise<void> {
-  const exchanges = history.filter((h) => h.query && h.answer);
+  if (!memoryAllowed()) return;
+  const exchanges = history.filter(h => h.query && h.answer && !h.excludeFromMemorySummary);
   if (exchanges.length === 0) return;
 
   const transcript = exchanges

@@ -152,11 +152,11 @@ export function isCryptoForecastPipelineQuery(query: string): boolean {
   return detected.type === 'crypto' && !!detected.ticker && isTradeDecisionQuery(query);
 }
 
-export function detectExplicitSkillRequest(query: string): string | null {
+export function detectExplicitSkillRequest(query: string, skills = discoverSkills()): string | null {
   const match = findAffirmativeRequest(query, /\buse (?:the )?([a-z0-9_-]+) skill\b/gi);
   if (!match) return null;
 
   const requested = match[1].toLowerCase();
-  const skill = discoverSkills().find((entry) => entry.name.toLowerCase() === requested);
+  const skill = skills.find((entry) => entry.name.toLowerCase() === requested);
   return skill?.name ?? null;
 }

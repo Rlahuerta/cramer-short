@@ -1,3 +1,4 @@
+import { stableStringifyArgs } from './repeated-tool-failure.js';
 import { existsSync, mkdirSync, appendFileSync } from 'fs';
 import { readdir, unlink } from 'fs/promises';
 import { join, resolve } from 'path';
@@ -565,11 +566,13 @@ export class Scratchpad {
 
   /**
    * Check if a skill has already been executed in this query.
-   * Used for deduplication - each skill should only run once per query.
+   * Optional arguments narrow the match to one successful scenario.
    */
-  hasExecutedSkill(skillName: string): boolean {
+  hasExecutedSkill(skillName: string, args?: Record<string, unknown>): boolean {
     return this.readEntries().some(
-      e => e.type === 'tool_result' && e.toolName === 'skill' && e.args?.skill === skillName
+      e => e.type === 'tool_result' && e.toolName === 'skill' && e.args?.skill === skillName &&
+        !/^Error:/i.test(this.stringifyResult(e.result)) &&
+        (!args || stableStringifyArgs(args) === stableStringifyArgs(e.args))
     );
   }
 

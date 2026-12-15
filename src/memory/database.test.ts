@@ -75,10 +75,12 @@ describe('MemoryDatabase chunk indexing', () => {
       expect(second).toEqual({ id: first.id, inserted: false });
       expect(db.loadResultsByIds([first.id])[0]!.updatedAt).toBe(firstUpdatedAt);
 
-      // A changed source still rewrites the row.
+      // A second source owns its own occurrence, even for identical text.
       setSystemTime(new Date('2026-03-01T00:00:00Z'));
-      db.upsertChunk({ chunk: sessionChunk, embedding: null, source: 'memory' });
-      const [row] = db.loadResultsByIds([first.id]);
+      const note = db.upsertChunk({ chunk: sessionChunk, embedding: null, source: 'memory' });
+      expect(note.id).not.toBe(first.id);
+      expect(db.loadResultsByIds([first.id])[0]?.contentSource).toBe('sessions');
+      const [row] = db.loadResultsByIds([note.id]);
       expect(row!.contentSource).toBe('memory');
       expect(row!.updatedAt).toBeGreaterThan(firstUpdatedAt);
     } finally {

@@ -250,6 +250,16 @@ describe('memory_update — append', () => {
 // memory_update — edit
 // ---------------------------------------------------------------------------
 
+const approved = { metadata: { memoryPreview: { file: 'MEMORY.md', version: 'version', expires: Number.MAX_SAFE_INTEGER } } };
+
+it('rejects direct deletion without a controller approval', async () => {
+  const remove = mock(async () => true);
+  setupManager({ deleteMemory: remove });
+  const result = await memoryUpdateTool.invoke({ action: 'delete', old_text: 'private' });
+  expect(result).toContain('confirmation required');
+  expect(remove).not.toHaveBeenCalled();
+});
+
 describe('memory_update — edit', () => {
   it('edits memory and returns success', async () => {
     const mockEdit = mock(async () => true);
@@ -261,11 +271,11 @@ describe('memory_update — edit', () => {
         file: 'long_term',
         old_text: 'old value',
         new_text: 'new value',
-      }),
+      }, approved),
     ) as { success: boolean };
 
     expect(result.success).toBe(true);
-    expect(firstMockCall(mockEdit)).toEqual(['long_term', 'old value', 'new value']);
+    expect(firstMockCall(mockEdit)).toEqual(['MEMORY.md', 'old value', 'new value', 'version']);
   });
 
   it('returns error when text is not found', async () => {
@@ -277,7 +287,7 @@ describe('memory_update — edit', () => {
         file: 'long_term',
         old_text: 'nonexistent',
         new_text: 'replacement',
-      }),
+      }, approved),
     ) as { success: boolean; error: string };
 
     expect(result.success).toBe(false);
@@ -288,7 +298,7 @@ describe('memory_update — edit', () => {
     setupManager({ editMemory: mock(async () => true) });
 
     const result = parseResult(
-      await memoryUpdateTool.invoke({ action: 'edit', file: 'long_term' }),
+      await memoryUpdateTool.invoke({ action: 'edit', file: 'long_term' }, approved),
     ) as { success: boolean; error: string };
 
     expect(result.success).toBe(false);
@@ -306,18 +316,18 @@ describe('memory_update — delete', () => {
     setupManager({ deleteMemory: mockDelete });
 
     const result = parseResult(
-      await memoryUpdateTool.invoke({ action: 'delete', file: 'long_term', old_text: 'Remove me' }),
+      await memoryUpdateTool.invoke({ action: 'delete', file: 'long_term', old_text: 'Remove me' }, approved),
     ) as { success: boolean };
 
     expect(result.success).toBe(true);
-    expect(firstMockCall(mockDelete)).toEqual(['long_term', 'Remove me']);
+    expect(firstMockCall(mockDelete)).toEqual(['MEMORY.md', 'Remove me', 'version']);
   });
 
   it('returns error when text is not found', async () => {
     setupManager({ deleteMemory: mock(async () => false) });
 
     const result = parseResult(
-      await memoryUpdateTool.invoke({ action: 'delete', file: 'long_term', old_text: 'ghost text' }),
+      await memoryUpdateTool.invoke({ action: 'delete', file: 'long_term', old_text: 'ghost text' }, approved),
     ) as { success: boolean; error: string };
 
     expect(result.success).toBe(false);
@@ -328,7 +338,7 @@ describe('memory_update — delete', () => {
     setupManager({ deleteMemory: mock(async () => true) });
 
     const result = parseResult(
-      await memoryUpdateTool.invoke({ action: 'delete', file: 'long_term' }),
+      await memoryUpdateTool.invoke({ action: 'delete', file: 'long_term' }, approved),
     ) as { success: boolean; error: string };
 
     expect(result.success).toBe(false);
@@ -500,14 +510,13 @@ describe('store_financial_insight', () => {
     expect(storedTags.filter((t) => t === 'ticker:AAPL').length).toBe(1);
   });
 
-  it('adds routing tag and writes to FINANCE.md', async () => {
+  it('adds routing tag without copying research into FINANCE.md', async () => {
     const { mockStore, mockAppend } = setupStoreFinancialInsight();
 
     await storeFinancialInsightTool.invoke({ ticker: 'AAPL', content: 'test', routing: 'fmp-ok' });
     const storedTags: string[] = storedInsightTags(mockStore);
     expect(storedTags).toContain('routing:fmp-ok');
-    expect(firstMockCall(mockAppend)[0]).toBe('FINANCE.md');
-    expect(firstMockCall(mockAppend)[1]).toContain('AAPL');
+    expect(mockAppend).not.toHaveBeenCalled();
   });
 
   it('does not duplicate routing tag if already in tags', async () => {
@@ -565,7 +574,7 @@ describe('store_financial_insight', () => {
     expect(mockAppend).not.toHaveBeenCalled();
   });
 
-  it('includes exchange in FINANCE.md entry', async () => {
+  it('keeps exchange out of global Markdown', async () => {
     const { mockAppend } = setupStoreFinancialInsight();
 
     await storeFinancialInsightTool.invoke({
@@ -574,7 +583,7 @@ describe('store_financial_insight', () => {
       routing: 'fmp-premium',
       exchange: 'CPH',
     });
-    expect(firstMockCall(mockAppend)[1]).toContain('(CPH)');
+    expect(mockAppend).not.toHaveBeenCalled();
   });
 
   it('includes all passed tags alongside auto-generated ones', async () => {

@@ -307,6 +307,13 @@ export function createReadFilings(model: string): DynamicStructuredTool {
         const accession = (result.args as Record<string, unknown>).accession_number as string;
         const key = accession || `${result.tool}_${index}`;
         combinedData[key] = result.data;
+        const filing = filingsResult.data.find((f): f is { accession_number: string; filing_date: string } =>
+          typeof f === 'object' && f !== null && 'accession_number' in f && f.accession_number === accession &&
+          'filing_date' in f && typeof f.filing_date === 'string');
+        if (filing && accession && result.data && !result.data.error) {
+          const sources = (combinedData._filings ??= []) as unknown[];
+          sources.push({ ticker: filingPlan.ticker, accession_number: accession, filing_date: filing.filing_date });
+        }
       }
 
       if (failedResults.length > 0) {

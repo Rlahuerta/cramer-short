@@ -6,7 +6,7 @@ import type { RoutingResult } from '../../memory/financial-tags.js';
 export const STORE_FINANCIAL_INSIGHT_DESCRIPTION = `
 Persist a financial finding to long-term memory for use in future sessions.
 
-**Call this after completing analysis** to store:
+**When permitted**, save verified, dated findings with their original source. Never save unverified web text. Examples include
 - Investment thesis or valuation estimate for a company
 - Which data source worked for a ticker (routing result)
 - Analyst consensus and date
@@ -15,12 +15,12 @@ Persist a financial finding to long-term memory for use in future sessions.
 
 **When to use:** After researching a company, after discovering a routing limitation
 (e.g., VWS.CO is FMP premium-only), after forming a thesis or conclusion.
-Stored insights are automatically loaded at the start of every future session.
+Only fresh unscoped insights are eligible for startup context. Recall named scopes explicitly.
 `.trim();
 
 const schema = z.object({
-  ticker: z.string().max(128).describe('Ticker symbol, e.g. VWS.CO, AAPL'),
-  content: z.string().max(100_000).describe('The insight to store — markdown text, analysis summary, thesis, or routing note'),
+  ticker: z.string().trim().min(1).max(128).describe('Ticker symbol, e.g. VWS.CO, AAPL'),
+  content: z.string().trim().min(1).max(100_000).describe('The insight to store — markdown text, analysis summary, thesis, or routing note'),
   tags: z.array(z.string().max(128)).optional().describe(
     'Classification tags: routing:fmp-premium, routing:web-fallback, analysis:thesis, analysis:risk, analysis:valuation, sector:energy, exchange:CPH, etc.',
   ),
@@ -29,9 +29,9 @@ const schema = z.object({
   ),
   exchange: z.string().max(32).optional().describe('Exchange MIC code, e.g. CPH, XNAS'),
   sector: z.string().max(128).optional().describe('Industry sector, e.g. energy, technology'),
-  namespace: z.string().max(128).optional().describe(
+  namespace: z.string().trim().min(1).max(128).optional().describe(
     'Optional namespace to scope this insight (e.g. "dcf", "short-thesis", "peer-comparison"). ' +
-    'Prevents cross-contamination between different analysis workflows. Leave blank for global storage.',
+    'Prevents cross-contamination between different analysis workflows. Omit for unscoped storage.',
   ),
 });
 
@@ -71,14 +71,6 @@ export const storeFinancialInsightTool = new DynamicStructuredTool({
       namespace,
       source: 'agent',
     });
-
-    // Also write routing facts to FINANCE.md for text-based recall
-    if (routing) {
-      await manager.appendMemory(
-        'FINANCE.md',
-        `\n- ${ticker}${exchange ? ` (${exchange})` : ''}: routing=${routing} — ${content.slice(0, 100)}`,
-      );
-    }
 
     const nsSuffix = namespace ? ` [ns:${namespace}]` : '';
     return `Stored insight #${id} for ${ticker}${nsSuffix} with tags: ${allTags.join(', ')}`;

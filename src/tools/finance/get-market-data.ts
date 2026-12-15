@@ -1,3 +1,4 @@
+import { addObservation } from './observations.js';
 import { DynamicStructuredTool, StructuredToolInterface } from '@langchain/core/tools';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { AIMessage, ToolCall } from '@langchain/core/messages';
@@ -274,6 +275,7 @@ export function createGetMarketData(model: string): DynamicStructuredTool {
         const ticker = (result.args as Record<string, unknown>).ticker as string | undefined;
         const key = ticker ? `${result.tool}_${ticker}` : result.tool;
         combinedData[key] = result.data;
+        addObservation(combinedData, key, ticker, result.sourceUrls);
       }
 
       // Add errors if any

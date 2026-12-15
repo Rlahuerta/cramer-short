@@ -1,3 +1,4 @@
+import { authorizeSearch } from '../search/policy.js';
 /**
  * web_fetch tool — lightweight one-shot page reader with caching.
  *
@@ -450,6 +451,7 @@ export const webFetchTool = new DynamicStructuredTool({
       .describe('Maximum characters to return (truncates when exceeded).'),
   }),
   func: async (input) => {
+    authorizeSearch(input.url, false);
     // Fast-fail for domains known to block scraping — saves a wasted network
     // round-trip and gives the LLM an actionable redirect message immediately.
     const blocked = checkBlockedDomain(input.url);

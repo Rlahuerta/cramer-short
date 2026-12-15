@@ -1,3 +1,4 @@
+import { authorizeSearch } from '../search/policy.js';
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import { ExaSearchResults } from '@langchain/exa';
 import Exa from 'exa-js';
@@ -43,6 +44,7 @@ export const exaSearch = new DynamicStructuredTool({
     query: z.string().max(10_000).describe('The search query to look up on the web'),
   }),
   func: async (input) => {
+    authorizeSearch(input.query);
     try {
       const result = await getExaTool().invoke(input.query);
       const { parsed, urls } = parseSearchResults(result);

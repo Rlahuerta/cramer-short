@@ -11,7 +11,7 @@
 import type { ToolCallRecord } from '../agent/scratchpad.js';
 
 // ---------------------------------------------------------------------------
-// Ticker extraction (mirrors extractTickers in auto-store.ts — pure function)
+// Ticker extraction
 // ---------------------------------------------------------------------------
 
 const TICKER_RE = /\b([A-Z]{1,5}(?:\.[A-Z]{2,3})?)\b/g;
@@ -37,7 +37,7 @@ const SKIP_TOKENS = new Set([
   'SELECT', 'FROM', 'WHERE', 'JOIN', 'INNER', 'OUTER', 'NULL',
 ]);
 
-function extractTickers(text: string): string[] {
+export function extractTickers(text: string): string[] {
   const matches = new Set<string>();
   TICKER_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
@@ -53,57 +53,19 @@ function extractTickers(text: string): string[] {
 // ---------------------------------------------------------------------------
 
 interface FinancialStorelike {
+  reconcileWatchlist?(expected: Map<string, string>): void;
   storeInsight(opts: {
     ticker: string;
     content: string;
     tags: string[];
-    routing?: string;
+    routing?: 'fmp-ok' | 'yahoo-ok';
     source: string;
-  }): Promise<void>;
-  recallByTicker(ticker: string): Array<{ source?: string; tags?: string[]; updatedAt?: number }>;
+  }): Promise<unknown>;
+  recallByTicker(ticker: string): Array<{ content?: string; source?: string; tags?: string[]; updatedAt?: number }>;
 }
 
 interface ManagerLike {
   getFinancialStore(): FinancialStorelike | null;
-}
-
-// ---------------------------------------------------------------------------
-// Routing inference (duplicated here to avoid any auto-store.js dependency)
-// ---------------------------------------------------------------------------
-
-type RoutingResult = 'fmp-ok' | 'fmp-premium' | 'yahoo-ok' | 'web-fallback';
-
-function inferRouting(ticker: string, toolCalls: ToolCallRecord[]): RoutingResult | null {
-  const upper = ticker.toUpperCase();
-  const relevant = toolCalls.filter((tc) => {
-    const haystack = (JSON.stringify(tc.args) + tc.result).toUpperCase();
-    return haystack.includes(upper);
-  });
-  if (relevant.length === 0) return null;
-
-  const premiumPattern = /premium|subscription required|not available.*free|upgrade.*plan/i;
-  const dataPattern = /price|revenue|earnings|market.*cap|\$[\d,]+|p\/e|roe|eps|income|balance/i;
-
-  for (const tc of relevant) {
-    if ((tc.tool === 'get_financials' || tc.tool === 'get_market_data') && premiumPattern.test(tc.result)) {
-      return 'fmp-premium';
-    }
-  }
-  for (const tc of relevant) {
-    if (
-      (tc.tool === 'get_financials' || tc.tool === 'get_market_data') &&
-      dataPattern.test(tc.result) &&
-      !premiumPattern.test(tc.result)
-    ) {
-      return 'fmp-ok';
-    }
-  }
-  for (const tc of relevant) {
-    if ((tc.tool === 'web_search' || tc.tool === 'browser') && dataPattern.test(tc.result)) {
-      return 'web-fallback';
-    }
-  }
-  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -120,30 +82,24 @@ export async function seedWatchlistEntriesCore(
   entries: WatchlistEntryLike[],
   getManager: () => Promise<ManagerLike>,
 ): Promise<void> {
-  if (entries.length === 0) return;
   try {
     const manager = await getManager();
     const store = manager.getFinancialStore();
     if (!store) return;
 
+    const expected = new Map<string, string>();
     for (const entry of entries) {
-      const existing = store.recallByTicker(entry.ticker);
-      const hasWatchlistRecord = existing.some(
-        (e) => (e.source === 'watchlist') || (e.tags ?? []).includes('source:watchlist'),
-      );
-      if (hasWatchlistRecord) continue;
-
       const posDetails: string[] = [];
       if (entry.costBasis !== undefined) posDetails.push(`cost basis $${entry.costBasis}`);
       if (entry.shares !== undefined) posDetails.push(`${entry.shares} shares`);
       const posStr = posDetails.length > 0 ? ` (${posDetails.join(', ')})` : '';
 
-      await store.storeInsight({
-        ticker: entry.ticker,
-        content: `User is tracking ${entry.ticker} in their investment watchlist${posStr}.`,
-        tags: ['source:watchlist', `ticker:${entry.ticker}`],
-        source: 'watchlist',
-      });
+      expected.set(entry.ticker.toUpperCase(), `User is tracking ${entry.ticker} in their investment watchlist${posStr}.`);
+    }
+    store.reconcileWatchlist?.(expected);
+    for (const [ticker, content] of expected) {
+      if (store.recallByTicker(ticker).some(row => row.source === 'watchlist' && (!row.content || row.content === content))) continue;
+      await store.storeInsight({ ticker, content, tags: ['source:watchlist', 'ticker:' + ticker], source: 'watchlist' });
     }
   } catch {
     // Memory persistence is non-critical — never throw to the caller.
@@ -152,56 +108,39 @@ export async function seedWatchlistEntriesCore(
 
 export async function autoStoreFromRunCore(
   query: string,
-  answer: string,
-  toolCalls: Array<{ tool: string; args: Record<string, unknown>; result: string }>,
+  _answer: string,
+  toolCalls: ToolCallRecord[],
   getManager: () => Promise<ManagerLike>,
 ): Promise<void> {
-  const FINANCIAL_TOOLS = new Set([
-    'get_market_data', 'get_financials', 'read_filings',
-    'financial_search', 'web_search', 'browser',
-  ]);
-  const usedFinancialTool = toolCalls.some((tc) => FINANCIAL_TOOLS.has(tc.tool));
-  if (!usedFinancialTool) return;
-
-  if (toolCalls.some((tc) => tc.tool === 'store_financial_insight')) return;
-
-  const tickers = extractTickers(query);
-  if (tickers.length === 0) return;
-
-  try {
-    const manager = await getManager();
-    const store = manager.getFinancialStore();
-    if (!store) return;
-
-    const recentCutoff = Date.now() - 24 * 60 * 60 * 1000;
-
-    for (const ticker of tickers.slice(0, 6)) {
-      const existing = store.recallByTicker(ticker);
-      const hasRecent = existing.some((e) => (e.updatedAt ?? 0) > recentCutoff);
-      if (hasRecent) continue;
-
-      const routing = inferRouting(ticker, toolCalls as ToolCallRecord[]);
-      const tags = [`ticker:${ticker}`, 'source:auto-run'];
-      if (routing) tags.push(`routing:${routing}`);
-
-      const answerExcerpt = answer.trim().slice(0, 200);
-      const content = [
-        `Query: "${query.slice(0, 150)}"`,
-        routing ? `Data source: ${routing}` : null,
-        answerExcerpt ? `Summary: ${answerExcerpt}${answer.length > 200 ? '…' : ''}` : null,
-      ]
-        .filter(Boolean)
-        .join(' — ');
-
-      await store.storeInsight({
-        ticker,
-        content,
-        tags,
-        routing: routing ?? undefined,
-        source: 'auto-run',
-      });
+  const subjects = new Set(extractTickers(query).slice(0, 6));
+  const seen = new Set<string>();
+  for (const call of toolCalls) {
+    if (call.tool !== 'get_financials' && call.tool !== 'get_market_data') continue;
+    try {
+      const data = JSON.parse(call.result)?.data;
+      if (!Array.isArray(data?._observations)) continue;
+      for (const item of data._observations) {
+        const { ticker, key, provider, observedAt } = item;
+        if (!subjects.has(ticker) || !Number.isFinite(observedAt) ||
+            Math.abs(Date.now() - observedAt) > 86400000 || typeof key !== 'string' ||
+            !key.endsWith('_' + ticker) || !data[key] || data[key].error) continue;
+        if (!['fmp', 'yahoo', 'financial-datasets', 'robinhood'].includes(provider)) continue;
+        const routing = provider === 'yahoo' ? 'yahoo-ok' : provider === 'fmp' ? 'fmp-ok' : undefined;
+        const content = `${key} returned data from ${provider}.`;
+        if (seen.has(content) || toolCalls.some(tc => tc.tool === 'store_financial_insight' &&
+            tc.args.ticker === ticker && !tc.args.namespace && tc.args.content === content &&
+            tc.result.startsWith('Stored insight #'))) continue;
+        seen.add(content);
+        const store = (await getManager()).getFinancialStore();
+        if (!store || store.recallByTicker(ticker).some(row => row.source === 'auto-run' &&
+            row.content === content && (row.updatedAt ?? 0) > Date.now() - 86400000)) continue;
+        await store.storeInsight({
+          ticker, content, source: 'auto-run', routing,
+          tags: ['source:auto-run', 'ticker:' + ticker, ...(routing ? ['routing:' + routing] : [])],
+        });
+      }
+    } catch {
+      // Unstructured results and unavailable storage are not evidence.
     }
-  } catch {
-    // Non-critical.
   }
 }

@@ -241,3 +241,13 @@ describe('skillTool — parameter resolution', () => {
     expect(result).toContain('END_UNTRUSTED_PARAMETER');
   });
 });
+
+test('rejects invalid scalar types, unknown keys and fractional forecast years', async () => {
+  mockGetSkillFn = () => makeSkill({ parameters: {
+    years: { type: 'number', integer: true, description: 'Years' },
+  } });
+  for (const params of [{ years: true }, { years: ' ' }, { years: 1.5 }, { waccc: 0.11 }]) {
+    expect(await skillTool.invoke({ skill: 'dcf', params })).toMatch(/^Error:/);
+  }
+  expect(await skillTool.invoke({ skill: 'dcf', params: { years: '5' } })).toContain('5 (override)');
+});

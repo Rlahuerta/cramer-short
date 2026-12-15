@@ -149,3 +149,23 @@ describe('MemoryIndexer.sync — unchanged files on a new start', () => {
     expect(db.listAllChunks()).toHaveLength(chunksBefore);
   });
 });
+
+it('withdraws session occurrences while preserving both identical notes', async () => {
+  const store = new MemoryStore(baseDir);
+  const text = 'User: ABC\n\nAssistant:\n\nMargins rose';
+  await store.writeMemoryFile('MEMORY.md', text);
+  await store.writeMemoryFile('FINANCE.md', text);
+  await mkdir(join(baseDir, 'messages'));
+  await writeFile(store.getChatHistoryPath(), JSON.stringify({ messages: [
+    { id: 'm1', timestamp: '2026-01-01', userMessage: 'ABC', agentResponse: 'Margins rose' },
+  ] }));
+  const enabled = new MemoryIndexer(store, db, {
+    chunkTokens: 400, overlapTokens: 80, watchDebounceMs: 5, embeddingClient: null, indexSessions: true,
+  });
+  await enabled.sync();
+  expect(db.listAllChunks()).toHaveLength(3);
+  await createIndexer(store).sync({ force: true });
+  expect(db.listIndexedFiles().sort()).toEqual(['FINANCE.md', 'MEMORY.md']);
+  await enabled.sync({ force: true });
+  expect(db.listAllChunks()).toHaveLength(3);
+});

@@ -50,12 +50,13 @@ export async function handleWatchlistSlashCommand(
     showStatusBriefly(`✓ Added ${sub.ticker}${detail ? ' ' + detail : ''} to watchlist`, tuiState);
     // Seed the new ticker into financial memory so recall_financial_context
     // returns a hit even before any LLM analysis runs.
-    void seedWatchlistEntries([{ ticker: sub.ticker, costBasis: sub.costBasis, shares: sub.shares }]);
+    void seedWatchlistEntries(watchlistCtrl.list());
     return { handled: true };
   }
 
   if (sub.cmd === 'remove') {
     watchlistCtrl.remove(sub.ticker);
+    void seedWatchlistEntries(watchlistCtrl.list());
     tuiState.setError(null);
     showStatusBriefly(`✓ Removed ${sub.ticker} from watchlist`, tuiState);
     return { handled: true };

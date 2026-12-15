@@ -1,3 +1,4 @@
+import { isScopedResearch, memoryAllowed } from '../utils/memory-policy.js';
 import { Agent } from '../agent/agent.js';
 import type { InMemoryChatHistory } from '../utils/in-memory-chat-history.js';
 import type {
@@ -245,7 +246,7 @@ export class AgentRunnerController {
 
       // Auto-persist financial context when the LLM didn't call
       // store_financial_insight itself. Fire-and-forget — never block the UI.
-      if (doneEvent && !doneEvent.error && this.agentConfig.memoryEnabled !== false) {
+      if (doneEvent && !doneEvent.error && memoryAllowed(this.agentConfig.memoryEnabled)) {
         void this.autoStoreFromRun(query, doneEvent.answer, doneEvent.toolCalls);
       }
 
@@ -422,6 +423,7 @@ export class AgentRunnerController {
           answer: done.answer,
           status: done.error ? 'error' : 'complete',
           duration: done.totalTime,
+          excludeFromMemorySummary: !memoryAllowed(this.agentConfig.memoryEnabled) || done.toolCalls?.some(isScopedResearch),
           tokenUsage: done.tokenUsage,
           tokensPerSecond: done.tokensPerSecond,
         }));

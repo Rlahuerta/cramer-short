@@ -18,9 +18,9 @@ Read specific memory file content from persistent memory storage.
 `.trim();
 
 const memoryGetSchema = z.object({
-  path: z.string().max(256).describe('Memory file path (e.g., MEMORY.md or 2026-03-08.md).'),
-  from: z.number().optional().describe('1-indexed line offset.'),
-  lines: z.number().optional().describe('Maximum number of lines to read.'),
+  path: z.string().max(256).describe('Memory file or exact session reference from memory_search.'),
+  from: z.number().int().positive().optional().describe('1-indexed line offset.'),
+  lines: z.number().int().positive().optional().describe('Maximum number of lines to read.'),
 });
 
 /** Reads project memory files by name. */

@@ -495,6 +495,20 @@ describe('runDream — full cycle (E2E)', () => {
     seedFile(tmpDir, '2026-01-02.md', 'AAPL earnings beat. Up 5% recently.');
   }
 
+  it('preserves a concurrent append while waiting for consolidation', async () => {
+    seedRealisticFiles();
+    const result = await runDream(store, 'gpt-4', {
+      force: true,
+      callLlm: async (...args) => {
+        await new MemoryStore(tmpDir).appendMemoryFile('MEMORY.md', 'Later correction');
+        return mockLlm()(...args);
+      },
+    });
+    expect(result.ran).toBe(false);
+    expect(await store.readMemoryFile('MEMORY.md')).toContain('Later correction');
+    expect(await store.listDailyFiles()).toHaveLength(2);
+  });
+
   it('returns ran=true with correct archivedFiles and updatedFiles', async () => {
     seedRealisticFiles();
     const result = await runDream(store, 'gpt-4', {

@@ -9,6 +9,13 @@ description: >
 
 # Peer Comparison Skill
 
+## Evidence checks
+
+Check questionable peers against annual segment disclosures and discontinued operations. Align dates, fiscal periods, units and currency. Exclude negative earnings from P/E rankings. Test the premium without the largest outlier and omit rankings with no valid peers. If authorized, save dated findings via `store_financial_insight` under `peer-comparison`.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Systematic multi-company comparison across valuation, growth, and quality.
 
 ## Workflow

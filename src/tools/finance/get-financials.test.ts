@@ -234,12 +234,21 @@ describe('get-financials — routing cache provider', () => {
     setPreferredApiSpy.mockClear();
   });
 
+  test('does not learn a routing preference from empty data', async () => {
+    mockCallLlm.mockResolvedValueOnce(withUsage(makeToolCallResponse('get_key_ratios', { ticker: 'AAPL' })));
+    await tool.invoke({ query: 'AAPL P/E' });
+    expect(setPreferredApiSpy).not.toHaveBeenCalled();
+  });
+
   test('records financial-datasets (not fmp) when a Financial Datasets tool succeeds', async () => {
     mockCallLlm.mockResolvedValueOnce({
       response: makeToolCallResponse('get_key_ratios', { ticker: 'AAPL' }),
       usage: undefined,
     });
 
+    subToolSpies[1].mockResolvedValueOnce(JSON.stringify({
+      data: { pe: 21 }, sourceUrls: ['https://api.financialdatasets.ai/financial-metrics/'],
+    }));
     await tool.invoke({ query: 'AAPL P/E' });
 
     expect(setPreferredApiSpy).toHaveBeenCalledWith('AAPL', 'financial-datasets');
@@ -251,6 +260,9 @@ describe('get-financials — routing cache provider', () => {
       usage: undefined,
     });
 
+    subToolSpies[2].mockResolvedValueOnce(JSON.stringify({
+      data: { price: 12 }, sourceUrls: ['https://finance.yahoo.com/quote/VWS.CO'],
+    }));
     await tool.invoke({ query: 'price targets for VWS.CO' });
 
     expect(setPreferredApiSpy).toHaveBeenCalledWith('VWS.CO', 'yahoo');

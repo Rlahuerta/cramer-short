@@ -1,3 +1,4 @@
+import { memoryAllowed } from './utils/memory-policy.js';
 import { Container, ProcessTerminal, Spacer, Text, TUI, type Component } from '@mariozechner/pi-tui';
 import { AtPathAutocompleteProvider } from './components/at-path-provider.js';
 import type { ApprovalDecision } from './agent/index.js';
@@ -912,9 +913,7 @@ export async function runCli() {
   void (async () => {
     try {
       const existingEntries = new WatchlistController(process.cwd()).list();
-      if (existingEntries.length > 0) {
-        await seedWatchlistEntries(existingEntries);
-      }
+      if (memoryAllowed()) await seedWatchlistEntries(existingEntries);
     } catch (error) {
       logError({
         type: 'memory',
@@ -931,6 +930,7 @@ export async function runCli() {
   // so the user sees a responsive interface even on first launch.
   void (async () => {
     await new Promise<void>((r) => setTimeout(r, 400));
+    if (!memoryAllowed()) return;
     const dreamStore = new MemoryStore();
     try {
       await incrementDreamSessionCount(dreamStore);

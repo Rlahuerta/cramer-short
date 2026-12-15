@@ -19,9 +19,9 @@ This avoids wasted tool calls and lets you skip straight to the source that work
 `.trim();
 
 const schema = z.object({
-  ticker: z.string().max(128).describe('Ticker symbol, e.g. VWS.CO, AAPL, SAP.DE'),
+  ticker: z.string().trim().min(1).max(128).describe('Ticker symbol, e.g. VWS.CO, AAPL, SAP.DE'),
   query: z.string().max(10_000).optional().describe('Optional semantic search query for additional context'),
-  namespace: z.string().max(128).optional().describe(
+  namespace: z.string().trim().min(1).max(128).optional().describe(
     'Optional namespace to scope the recall (e.g. "dcf", "short-thesis"). ' +
     'When provided, only returns insights stored under that namespace. Omit to retrieve all insights.',
   ),
@@ -38,11 +38,11 @@ export const recallFinancialContextTool = new DynamicStructuredTool({
     if (!store) return 'Financial memory not available.';
 
     const byTicker = store.recallByTicker(ticker, namespace);
-    const byQuery = query ? store.search(query, { maxResults: 4, namespace }) : [];
+    const byQuery = query ? store.search(query, { maxResults: 4, namespace, ticker }) : [];
 
     // Merge and deduplicate by id
     const seen = new Set<number>();
-    const all = [...byTicker, ...byQuery].filter((i) => {
+    const all = [...byQuery, ...byTicker].filter((i) => {
       if (i.id !== undefined && seen.has(i.id)) return false;
       if (i.id !== undefined) seen.add(i.id);
       return true;
@@ -58,14 +58,15 @@ export const recallFinancialContextTool = new DynamicStructuredTool({
       lines.push('');
     }
 
-    lines.push(`**Stored insights for ${ticker}${namespace ? ` [ns:${namespace}]` : ''}** (${all.length} found):`);    for (const insight of all.slice(0, 6)) {
+    lines.push(`**Stored insights for ${ticker}${namespace ? ` [ns:${namespace}]` : ''}** (${all.length} found):`);
+    for (const insight of all.slice(0, 6)) {
       const tags = insight.tags.length ? ` [${insight.tags.slice(0, 3).join(', ')}]` : '';
       const date = insight.updatedAt
         ? ` (${new Date(insight.updatedAt).toISOString().slice(0, 10)})`
         : '';
-      lines.push(`\n- ${insight.content}${tags}${date}`);
+      lines.push(`\n- ${insight.content}${tags}${date} [#${insight.id}, ${insight.namespace ?? 'unscoped'}]`);
 
-      const related = insight.id !== undefined ? store.getRelatedInsights(insight.id) : [];
+      const related = insight.id !== undefined ? store.getRelatedInsights(insight.id, ticker) : [];
       for (const rel of related.slice(0, 2)) {
         lines.push(`  ↳ ${rel.relation}: ${rel.insight.ticker} — ${rel.insight.content.slice(0, 80)}`);
       }

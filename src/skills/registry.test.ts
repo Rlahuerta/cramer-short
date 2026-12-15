@@ -50,6 +50,18 @@ describe('discoverSkills with invalid project skill overrides (PI-56)', () => {
     expect(skills.find((s) => s.name === 'my-custom-skill')).toBeUndefined();
   });
 
+  test('refreshes project overrides without changing a previous snapshot', async () => {
+    const { discoverSkills } = await import('./registry.js');
+    const write = (value: string) => writeProjectSkill('dcf', ['---', 'name: dcf-valuation', 'description: Override', '---', value]);
+    write('First');
+    const previous = discoverSkills();
+    const file = write('Second');
+    expect(discoverSkills().find(s => s.name === 'dcf-valuation')?.instructions).toEqual('Second');
+    expect(previous.find(s => s.name === 'dcf-valuation')?.instructions).toEqual('First');
+    rmSync(file);
+    expect(discoverSkills().find(s => s.name === 'dcf-valuation')?.source).toBe('builtin');
+  });
+
   test('warns on malformed YAML frontmatter instead of throwing', async () => {
     const broken = writeProjectSkill('broken-yaml', ['---', 'name: [unclosed', 'description: x', '---', 'BODY', '']);
 

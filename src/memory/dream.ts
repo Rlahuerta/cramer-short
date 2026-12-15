@@ -20,7 +20,9 @@
 import { join } from 'node:path';
 import type { DreamMeta } from './types.js';
 import { atomicWriteFile } from '../utils/atomic-write.js';
-import type { MemoryStore } from './store.js';
+import { unlink } from 'node:fs/promises';
+import { memoryAllowed } from '../utils/memory-policy.js';
+import { eligibleNote, formatDailyFileName, type MemoryStore } from './store.js';
 import { extractTickers } from './ticker-extractor.js';
 import { callLlm as realCallLlm } from '../model/llm.js';
 import { estimateTokens } from '../utils/tokens.js';
@@ -260,23 +262,12 @@ async function consolidate(
 ): Promise<DreamResult> {
   // Build tagged content from all memory files.
   throwIfAborted(abortSignal);
-  const sections = [
-    ...(await Promise.all(
-      ['MEMORY.md', 'FINANCE.md'].map(async (filename) => {
-        throwIfAborted(abortSignal);
-        // Strict: an unreadable file must abort the run, not read as empty and be overwritten below.
-        const content = (await store.readMemoryFileStrict(filename)).trim();
-        return content ? `### ${filename}\n${content}` : null;
-      }),
-    )),
-    ...(await Promise.all(
-      signal.dailyFiles.map(async (filename) => {
-        throwIfAborted(abortSignal);
-        const content = (await store.readMemoryFile(filename)).trim();
-        return content ? `### ${filename}\n${content}` : null;
-      }),
-    )),
-  ].filter((section): section is string => section !== null);
+  const dailyFiles = signal.dailyFiles.filter(name => name !== formatDailyFileName());
+  const files = ['MEMORY.md', 'FINANCE.md', ...dailyFiles];
+  const snapshot = new Map(await Promise.all(files.map(async name =>
+    [name, await store.readMemoryFileStrict(name)] as const)));
+  const sections = [...snapshot].filter(([, text]) => text.trim())
+    .map(([name, text]) => `### ${name}\n${eligibleNote(name, text).trim()}`);
 
   const today = new Date().toISOString().slice(0, 10);
   const prompt = buildConsolidationPrompt(today, sections.join('\n\n---\n\n'));
@@ -290,36 +281,39 @@ async function consolidate(
     );
   }
 
-  // Phase 4: back up the existing files, then overwrite them with the LLM output
-  // (which already is the full consolidated file, existing content included).
-  throwIfAborted(abortSignal);
-  for (const [filename, content] of [
-    ['MEMORY.md', parsed.memory],
-    ['FINANCE.md', parsed.finance],
-  ] as const) {
-    const existing = await store.readMemoryFileStrict(filename);
-    if (existing) {
-      await atomicWriteFile(join(store.getMemoryDir(), `${filename}.bak`), existing);
+  return store.withWriter(async () => {
+    throwIfAborted(abortSignal);
+    for (const [name, before] of snapshot) {
+      if (!memoryAllowed() || before !== await store.readMemoryFileStrict(name)) {
+        return { ran: false, reason: 'Memory changed during consolidation', archivedFiles: [], updatedFiles: [] };
+      }
     }
-    await store.writeMemoryFile(filename, content + '\n');
-  }
-
-  // Archive processed daily files (moves to archive/ subdirectory).
-  const archivedFiles: string[] = [];
-  for (const filename of signal.dailyFiles) {
-    await store.archiveDailyFile(filename);
-    archivedFiles.push(filename);
-  }
-
-  // Update dream meta: reset session counter, increment total runs.
-  const meta = await store.readDreamMeta();
-  await store.writeDreamMeta({
-    lastRunAt: Date.now(),
-    sessionsSinceLastRun: 0,
-    totalRuns: (meta?.totalRuns ?? 0) + 1,
+    const dir = store.getMemoryDir();
+    const version = crypto.randomUUID();
+    const journal = join(dir, '.dream-pending.json');
+    const changes = {
+      'MEMORY.md': { before: snapshot.get('MEMORY.md')!, after: parsed.memory + '\n' },
+      'FINANCE.md': { before: snapshot.get('FINANCE.md')!, after: parsed.finance + '\n' },
+    };
+    for (const [name, { before }] of Object.entries(changes)) {
+      if (!before) continue;
+      await atomicWriteFile(join(dir, name + '.' + version + '.bak'), before);
+      await atomicWriteFile(join(dir, name + '.bak'), before);
+    }
+    await atomicWriteFile(journal, JSON.stringify(changes));
+    for (const [name, { after }] of Object.entries(changes)) {
+      await atomicWriteFile(join(dir, name), after);
+    }
+    await unlink(journal);
+    for (const filename of dailyFiles) await store.archiveDailyFile(filename);
+    const meta = await store.readDreamMeta();
+    await store.writeDreamMeta({
+      lastRunAt: Date.now(),
+      sessionsSinceLastRun: 0,
+      totalRuns: (meta?.totalRuns ?? 0) + 1,
+    });
+    return { ran: true, archivedFiles: dailyFiles, updatedFiles: Object.keys(changes) };
   });
-
-  return { ran: true, archivedFiles, updatedFiles: ['MEMORY.md', 'FINANCE.md'] };
 }
 
 // ---------------------------------------------------------------------------
@@ -351,6 +345,7 @@ export async function runDream(
   model: string,
   options: { force?: boolean; callLlm?: CallLlmFn; signal?: AbortSignal } = {},
 ): Promise<DreamResult> {
+  if (!memoryAllowed()) return { ran: false, reason: 'Memory disabled', archivedFiles: [], updatedFiles: [] };
   const { force = false, callLlm: callLlmFn = defaultCallLlm, signal } = options;
 
   throwIfAborted(signal);

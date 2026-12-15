@@ -2,38 +2,19 @@ import { existsSync, readdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import type { SkillMetadata, Skill, SkillSource } from './types.js';
-import { extractSkillMetadata, loadSkillFromPath } from './loader.js';
+import { loadSkillFromPath } from './loader.js';
 import { cramerShortPath } from '../utils/paths.js';
 
 // Get the directory of this file to locate builtin skills
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-/**
- * Skill directories in order of precedence (later overrides earlier).
- */
-const SKILL_DIRECTORIES: { path: string; source: SkillSource }[] = [
-  { path: __dirname, source: 'builtin' },
-  { path: join(process.cwd(), cramerShortPath('skills')), source: 'project' },
-];
-
-// Cache for discovered skills (metadata only)
-let skillMetadataCache: Map<string, SkillMetadata> | null = null;
-
-/**
- * Scan a directory for SKILL.md files and return their metadata.
- * Looks for directories containing SKILL.md files.
- *
- * @param dirPath - Directory to scan
- * @param source - Source type for discovered skills
- * @returns Array of skill metadata
- */
-function scanSkillDirectory(dirPath: string, source: SkillSource): SkillMetadata[] {
+function scanSkillDirectory(dirPath: string, source: SkillSource): Skill[] {
   if (!existsSync(dirPath)) {
     return [];
   }
 
-  const skills: SkillMetadata[] = [];
+  const skills: Skill[] = [];
   const entries = readdirSync(dirPath, { withFileTypes: true });
 
   for (const entry of entries) {
@@ -41,8 +22,8 @@ function scanSkillDirectory(dirPath: string, source: SkillSource): SkillMetadata
       const skillFilePath = join(dirPath, entry.name, 'SKILL.md');
       if (existsSync(skillFilePath)) {
         try {
-          const metadata = extractSkillMetadata(skillFilePath, source);
-          skills.push(metadata);
+          const skill = loadSkillFromPath(skillFilePath, source);
+          skills.push(skill);
         } catch (error) {
           // Skip the invalid file, but say which one and why (a bad override would otherwise be invisible).
           console.warn(
@@ -60,45 +41,25 @@ function scanSkillDirectory(dirPath: string, source: SkillSource): SkillMetadata
  * Discover all available skills from all skill directories.
  * Later sources (project > user > builtin) override earlier ones.
  *
- * @returns Array of skill metadata, deduplicated by name
+ * @returns A fresh snapshot of validated definitions, deduplicated by name
  */
-export function discoverSkills(): SkillMetadata[] {
-  if (skillMetadataCache) {
-    return Array.from(skillMetadataCache.values());
-  }
-
-  skillMetadataCache = new Map();
-
-  for (const { path, source } of SKILL_DIRECTORIES) {
-    const skills = scanSkillDirectory(path, source);
+export function discoverSkills(): Skill[] {
+  const definitions = new Map<string, Skill>();
+  for (const [dir, source] of [[__dirname, 'builtin'], [join(process.cwd(), cramerShortPath('skills')), 'project']] as const) {
+    const skills = scanSkillDirectory(dir, source);
     for (const skill of skills) {
-      // Later sources override earlier ones (by name)
-      skillMetadataCache.set(skill.name, skill);
+      if (skills.some(other => other !== skill && other.name === skill.name)) {
+        console.warn(`Skipping duplicate skill ${skill.name} at ${skill.path}`);
+        continue;
+      }
+      definitions.set(skill.name, skill);
     }
   }
-
-  return Array.from(skillMetadataCache.values());
+  return [...definitions.values()];
 }
 
-/**
- * Get a skill by name, loading full instructions.
- *
- * @param name - Name of the skill to load
- * @returns Full skill definition or undefined if not found
- */
 export function getSkill(name: string): Skill | undefined {
-  // Ensure cache is populated
-  if (!skillMetadataCache) {
-    discoverSkills();
-  }
-
-  const metadata = skillMetadataCache?.get(name);
-  if (!metadata) {
-    return undefined;
-  }
-
-  // Load full skill with instructions
-  return loadSkillFromPath(metadata.path, metadata.source);
+  return discoverSkills().find(skill => skill.name === name);
 }
 
 /**
@@ -107,8 +68,7 @@ export function getSkill(name: string): Skill | undefined {
  *
  * @returns Formatted string for system prompt injection
  */
-export function buildSkillMetadataSection(): string {
-  const skills = discoverSkills();
+export function buildSkillMetadataSection(skills: SkillMetadata[] = discoverSkills()): string {
 
   if (skills.length === 0) {
     return 'No skills available.';
@@ -123,9 +83,5 @@ export function buildSkillMetadataSection(): string {
     .join('\n');
 }
 
-/**
- * Clear the skill cache. Useful for testing or when skills are added/removed.
- */
-export function clearSkillCache(): void {
-  skillMetadataCache = null;
-}
+// Compatibility for callers that explicitly invalidate the old process-wide cache.
+export function clearSkillCache(): void {}

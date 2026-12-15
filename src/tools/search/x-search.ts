@@ -1,3 +1,4 @@
+import { authorizeSearch } from '../search/policy.js';
 import { MS_PER_DAY } from '../../utils/time.js';
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import { z } from 'zod';
@@ -139,7 +140,7 @@ async function searchTweets(
     sortOrder?: 'relevancy' | 'recency';
     since?: string;
   } = {},
-): Promise<XTweet[]> {
+): Promise<{ tweets: XTweet[]; morePages: boolean }> {
   const pages = Math.min(opts.pages ?? 1, 5);
   const maxResults = Math.max(Math.min(opts.maxResults ?? 100, 100), 10);
   const sort = opts.sortOrder ?? 'relevancy';
@@ -170,11 +171,12 @@ async function searchTweets(
 
   // Deduplicate
   const seen = new Set<string>();
-  return allTweets.filter((t) => {
+  const tweets = allTweets.filter((t) => {
     if (seen.has(t.id)) return false;
     seen.add(t.id);
     return true;
   });
+  return { tweets, morePages: Boolean(nextToken) };
 }
 
 async function getProfile(
@@ -191,7 +193,7 @@ async function getProfile(
   await sleep(RATE_DELAY_MS);
 
   const query = `from:${username} -is:retweet -is:reply`;
-  const tweets = await searchTweets(query, {
+  const { tweets } = await searchTweets(query, {
     maxResults: Math.min(count, 100),
     sortOrder: 'recency',
   });
@@ -201,7 +203,7 @@ async function getProfile(
 
 async function getThread(conversationId: string): Promise<XTweet[]> {
   const query = `conversation_id:${conversationId}`;
-  return searchTweets(query, { pages: 2, sortOrder: 'recency' });
+  return (await searchTweets(query, { pages: 2, sortOrder: 'recency' })).tweets;
 }
 
 // ─── Tool definition ─────────────────────────────────────────────────────────
@@ -268,6 +270,7 @@ export const xSearchTool = new DynamicStructuredTool({
     'Uses the official X API v2 (read-only).',
   schema,
   func: async (input) => {
+    authorizeSearch(input.query ?? input.username ?? '');
     try {
       const limit = input.limit ?? 15;
 
@@ -282,7 +285,7 @@ export const xSearchTool = new DynamicStructuredTool({
           input.sort === 'recent' ? 'recency' : 'relevancy';
 
         const maxResults = Math.min(Math.max(limit, 10), 100);
-        let tweets = await searchTweets(query, {
+        let { tweets, morePages } = await searchTweets(query, {
           pages: input.pages ?? 1,
           maxResults,
           sortOrder,
@@ -302,7 +305,7 @@ export const xSearchTool = new DynamicStructuredTool({
 
         const results = tweets.slice(0, limit);
         const urls = results.map((t) => t.tweet_url);
-        return formatToolResult({ tweets: wrapTweetText(results), total_fetched: tweets.length }, urls);
+        return formatToolResult({ tweets: wrapTweetText(results), total_fetched: tweets.length, more_pages: morePages, output_truncated: results.length < tweets.length }, urls);
       }
 
       if (input.command === 'profile') {

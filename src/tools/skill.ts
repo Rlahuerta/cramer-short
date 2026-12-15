@@ -21,7 +21,7 @@ Execute a skill to get specialized instructions for complex tasks.
 
 - For simple queries that don't require specialized workflows
 - When no available skill matches the task
-- If you've already invoked the skill for this query (don't invoke twice)
+- If this exact skill, subject and parameter set already succeeded
 
 ## Usage Notes
 
@@ -47,7 +47,8 @@ function resolveParams(
     if (raw !== undefined) {
       if (def.type === 'number') {
         const num = Number(raw);
-        if (!Number.isFinite(num)) {
+        if (typeof raw === 'boolean' || (typeof raw === 'string' && !raw.trim()) ||
+            !Number.isFinite(num) || (def.integer && !Number.isInteger(num))) {
           return { resolved, sources, error: `Parameter "${paramName}" must be a number, got: ${String(raw)}` };
         }
         if (def.min !== undefined && num < def.min) {
@@ -58,6 +59,7 @@ function resolveParams(
         }
         resolved[paramName] = num;
       } else {
+        if (typeof raw !== def.type) return { resolved, sources, error: `Parameter "${paramName}" must be a ${def.type}` };
         resolved[paramName] = raw;
       }
       sources[paramName] = 'override';
@@ -93,7 +95,7 @@ function applyPlaceholders(text: string, resolved: Record<string, string | numbe
 }
 
 type GetSkillFn = (name: string) => ReturnType<typeof getSkill>;
-type DiscoverSkillsFn = () => ReturnType<typeof discoverSkills>;
+type DiscoverSkillsFn = () => import('../skills/types.js').SkillMetadata[];
 
 /**
  * Create a skill invocation tool with injectable dependencies.
@@ -120,6 +122,10 @@ export function createSkillTool(
       if (!skillDef) {
         const available = discoverSkillsFn().map((s) => s.name).join(', ');
         return `Error: Skill "${skill}" not found. Available skills: ${available || 'none'}`;
+      }
+
+      for (const key of Object.keys(params ?? {})) {
+        if (!Object.hasOwn(skillDef.parameters ?? {}, key)) return `Error: Unknown parameter "${key}"`;
       }
 
       // Resolve parameters if the skill declares any

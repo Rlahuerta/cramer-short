@@ -1,7 +1,8 @@
+import { memoryAllowed } from '../utils/memory-policy.js';
 import { StructuredToolInterface } from '@langchain/core/tools';
 import { BITMEX_MARKET_DESCRIPTION, bitmexMarketTool, createGetFinancials, createGetMarketData, createReadFilings, createScreenStocks, polymarketTool, POLYMARKET_DESCRIPTION, socialSentimentTool, SOCIAL_SENTIMENT_DESCRIPTION } from './finance/index.js';
 import { exaSearch, perplexitySearch, tavilySearch, WEB_SEARCH_DESCRIPTION, xSearchTool, X_SEARCH_DESCRIPTION } from './search/index.js';
-import { skillTool, SKILL_TOOL_DESCRIPTION } from './skill.js';
+import { createSkillTool, skillTool, SKILL_TOOL_DESCRIPTION } from './skill.js';
 import { webFetchTool, WEB_FETCH_DESCRIPTION } from './fetch/web-fetch.js';
 import { browserTool, BROWSER_DESCRIPTION } from './browser/browser.js';
 import { readFileTool, READ_FILE_DESCRIPTION } from './filesystem/read-file.js';
@@ -59,7 +60,8 @@ export interface RegisteredTool {
 
 export interface ToolRegistryOptions {
   watchlistEntries?: PortfolioRiskWatchlistEntry[];
-  discoverSkills?: typeof discoverSkills;
+  discoverSkills?: () => import('../skills/types.js').SkillMetadata[];
+  skills?: ReturnType<typeof discoverSkills>;
   memoryEnabled?: boolean;
   /** Tool names to omit (e.g. untrusted channels like the WhatsApp gateway). */
   excludeTools?: readonly string[];
@@ -75,7 +77,7 @@ export interface ToolRegistryOptions {
 export function getToolRegistry(model: string, options: ToolRegistryOptions = {}): RegisteredTool[] {
   // Reset sequential thinking state for each new agent session
   sequentialThinkingEngine.reset();
-  const memoryEnabled = options.memoryEnabled ?? true;
+  const memoryEnabled = memoryAllowed(options.memoryEnabled);
 
   const tools: RegisteredTool[] = [
     {
@@ -301,11 +303,13 @@ export function getToolRegistry(model: string, options: ToolRegistryOptions = {}
   }
 
   // Include skill tool if any skills are available
-  const availableSkills = (options.discoverSkills ?? discoverSkills)();
+  const availableSkills = options.skills ?? (options.discoverSkills ?? discoverSkills)();
   if (availableSkills.length > 0) {
     tools.push({
       name: 'skill',
-      tool: skillTool,
+      tool: options.skills ? createSkillTool(
+        name => options.skills!.find(skill => skill.name === name), () => options.skills!,
+      ) : skillTool,
       description: SKILL_TOOL_DESCRIPTION,
     });
   }

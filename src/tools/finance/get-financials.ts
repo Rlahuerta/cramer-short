@@ -1,3 +1,4 @@
+import { addObservation } from './observations.js';
 import { DynamicStructuredTool, StructuredToolInterface } from '@langchain/core/tools';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { AIMessage, ToolCall } from '@langchain/core/messages';
@@ -300,12 +301,8 @@ export function createGetFinancials(model: string): DynamicStructuredTool {
         const ticker = (result.args as Record<string, unknown>).ticker as string | undefined;
         const key = ticker ? `${result.tool}_${ticker}` : result.tool;
         combinedData[key] = result.data;
-
-        // Update routing cache: record which API backend succeeded for this ticker
-        if (ticker) {
-          const apiHint = result.tool.includes('yahoo') ? 'yahoo' : 'financial-datasets';
-          void setPreferredApi(ticker, apiHint);
-        }
+        const provider = addObservation(combinedData, key, ticker, result.sourceUrls);
+        if (ticker && provider) void setPreferredApi(ticker, provider);
       }
 
       // Add errors if any
@@ -319,14 +316,14 @@ export function createGetFinancials(model: string): DynamicStructuredTool {
 
       // When ALL API sub-tools failed, automatically try a web search before giving up.
       // This prevents the agent from having to explicitly call web_search on 402 errors.
-      if (successfulResults.length === 0 && failedResults.length > 0 && hasEnv('TAVILY_API_KEY')) {
+      const routedTicker = failedResults.length === 1 ? failedResults[0]?.args?.ticker : undefined;
+      const fallbackTicker = extractTicker(input.query) ??
+        (typeof routedTicker === 'string' && /^[A-Z0-9.-]{1,15}$/i.test(routedTicker) ? routedTicker : null);
+      if (successfulResults.length === 0 && fallbackTicker && hasEnv('TAVILY_API_KEY')) {
         try {
-          const ticker = extractTicker(input.query);
-          const searchQuery = ticker
-            ? `${ticker} financial data revenue earnings P/E ratio annual results ${searchYears()}`
-            : `${input.query} financial data annual results ${searchYears()}`;
+          const ticker = fallbackTicker;
+          const searchQuery = `${ticker} financial data revenue earnings P/E ratio annual results ${searchYears()}`;
           onProgress?.('API unavailable — falling back to web search...');
-          if (ticker) void setPreferredApi(ticker, 'web');
           return await tavilySearch.invoke({ query: searchQuery });
         } catch {
           // Web fallback also failed — return the errors so the LLM can decide

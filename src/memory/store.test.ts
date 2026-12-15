@@ -87,3 +87,55 @@ describe('MemoryStore.listMemoryFiles', () => {
     expect(await store.listMemoryFiles()).toEqual(['2026-10-23.md', 'FINANCE.md', 'MEMORY.md']);
   });
 });
+
+it('rejects generic filesystem access to managed memory and transcripts', async () => {
+  const { assertSandboxPath } = await import('../tools/filesystem/sandbox.js');
+  for (const filePath of ['.cramer-short/memory/MEMORY.md', '.cramer-short/messages/chat_history.json']) {
+    await expect(assertSandboxPath({ filePath, cwd: process.cwd() })).rejects.toThrow(/managed memory/);
+  }
+});
+
+it('rejects a stale deletion after another writer changes the note', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memory-preview-'));
+  try {
+    const store = new MemoryStore(dir);
+    await store.writeMemoryFile('MEMORY.md', 'original');
+    const version = await store.version('MEMORY.md');
+    await store.appendMemoryFile('MEMORY.md', 'later edit');
+    await expect(store.deleteFromMemoryFile('MEMORY.md', 'original', version)).rejects.toThrow(/changed/);
+    expect(await store.readMemoryFile('MEMORY.md')).toContain('original');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('excludes old auto-generated financial excerpts from startup without altering user notes', async () => {
+  const text = 'My research\n- ABC: routing=fmp-ok — outdated consensus';
+  await store.writeMemoryFile('FINANCE.md', text);
+  const context = await store.loadSessionContext(1000);
+  expect(context.text).toContain('My research');
+  expect(context.text).not.toContain('outdated consensus');
+  expect(await store.readMemoryFile('FINANCE.md')).toEqual(text);
+});
+
+it('rolls back interrupted publication and preserves later edits', async () => {
+  await store.writeMemoryFile('MEMORY.md', 'partial');
+  await store.writeMemoryFile('FINANCE.md', 'edited');
+  writeFileSync(join(store.getMemoryDir(), '.dream-pending.json'), JSON.stringify({
+    'MEMORY.md': { before: 'original', after: 'partial' },
+    'FINANCE.md': { before: 'old', after: 'never published' },
+  }));
+  await store.appendMemoryFile('MEMORY.md', 'new');
+  expect(await store.readMemoryFile('MEMORY.md')).toEqual('original\nnew');
+  expect(await store.readMemoryFile('FINANCE.md')).toEqual('edited');
+});
+
+it('serializes competing writes from independent Bun processes', async () => {
+  const modulePath = new URL('./store.ts', import.meta.url).href;
+  const writers = ['alpha', 'beta'].map(value => Bun.spawn([process.execPath, '--no-env-file', '-e',
+    `import { MemoryStore } from ${JSON.stringify(modulePath)};
+     await new MemoryStore(${JSON.stringify(baseDir)}).appendMemoryFile('MEMORY.md', '${value}');`,
+  ]));
+  expect(await Promise.all(writers.map(w => w.exited))).toEqual([0, 0]);
+  expect((await store.readMemoryFile('MEMORY.md')).split('\n').sort()).toEqual(['alpha', 'beta']);
+}, 30000);

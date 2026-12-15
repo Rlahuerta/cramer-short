@@ -1,3 +1,4 @@
+import { memoryAllowed } from '../../utils/memory-policy.js';
 import chalk from 'chalk';
 import { isThinkingModel } from '../../model/llm.js';
 import { MemoryStore } from '../../memory/store.js';
@@ -210,6 +211,10 @@ export async function handleCoreSlashCommand(query: string, options: CoreSlashCo
   }
 
   if (query === '/memory' || query === '/memory show') {
+    if (!memoryAllowed()) {
+      showChatAnswer(query, 'Memory is disabled.', options);
+      return true;
+    }
     options.setMemoryVisible(true);
     options.setMemoryContent(null); // loading
     options.renderSelectionOverlay();

@@ -9,6 +9,13 @@ description: >
 
 # Earnings Calendar Skill
 
+## Evidence checks
+
+Resolve conflicting dates with the issuer’s investor relations webcast notice. Distinguish estimated and confirmed announcements. Preserve session, exchange time zone, UTC offset and the user's local date across midnight. Leave an unknown session unknown.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Research upcoming earnings events with consensus estimates and event context.
 
 ## Workflow

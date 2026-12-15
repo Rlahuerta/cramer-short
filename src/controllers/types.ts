@@ -14,6 +14,7 @@ export interface HistoryItem {
   events: DisplayEvent[];
   answer: string;
   status: HistoryItemStatus;
+  excludeFromMemorySummary?: boolean;
   activeToolId?: string;
   startTime?: number;
   duration?: number;

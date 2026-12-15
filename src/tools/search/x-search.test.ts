@@ -189,6 +189,14 @@ describe('xSearchTool — search command', () => {
     await expect(xSearchTool.invoke({ command: 'search', query: 'test' })).rejects.toThrow('403');
   });
 
+  it('distinguishes an unfetched page from sliced output', async () => {
+    globalThis.fetch = (async () => Response.json({
+      ...makeSearchResponse([makeTweet('t1')]), meta: { next_token: 'more' },
+    })) as unknown as typeof fetch;
+    const result = await xSearchTool.invoke({ command: 'search', query: 'ABC', pages: 1 });
+    expect(JSON.parse(result).data).toMatchObject({ more_pages: true, output_truncated: false });
+  });
+
   it('deduplicates tweets across pages', async () => {
     let callCount = 0;
     globalThis.fetch = (async () => {

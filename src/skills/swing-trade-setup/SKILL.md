@@ -4,6 +4,7 @@ description: Identify high-probability swing trade setups with entry signals, st
 parameters:
   horizon:
     type: number
+    integer: true
     description: "Forecast horizon in trading days"
     default: 14
     min: 5
@@ -12,9 +13,23 @@ parameters:
 
 # Swing Trade Setup Skill
 
+## Evidence checks
+
+Verify upcoming catalysts against the issuer’s dated webcast notice. Compare continuation against a failed breakout and give its invalidation condition. Respect the stop and target checks below.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Use this skill when the user asks about swing trade opportunities, entry points, or setup analysis for a specific ticker.
 
 ## Workflow
+
+Check canonical.diagnostics.status and manualSynthesisForbidden first. With context_only,
+abstention, null scenarios or missing actionSignal, provide no size or trade.
+Require finite positive values. Long trades require stop < entry < target.
+Short trades require target < entry < stop. Reject zero risk or invalid direction.
+Use canonical.diagnostics.regimeState and canonical.actionSignal.actionLevels.
+
 
 ### Step 1 — Fetch Market Context
 
@@ -90,10 +105,10 @@ Compute setup quality:
 ```
 entryPrice = current price (or limit order at support level)
 targetPrice = from Markov actionLevels.targetPrice
-stopLoss = from Markov actionLevels.stopLoss (or technical level: recent swing low/high)
+stopLoss = from Markov actionLevels.stopLoss
 
-upside = (targetPrice - entryPrice) / entryPrice
-downside = (entryPrice - stopLoss) / entryPrice
+upside = abs(targetPrice - entryPrice) / entryPrice
+downside = abs(entryPrice - stopLoss) / entryPrice
 riskReward = upside / downside
 ```
 

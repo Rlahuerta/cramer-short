@@ -4,6 +4,7 @@ description: Calculate optimal position size based on portfolio risk, the Markov
 parameters:
   horizon:
     type: number
+    integer: true
     description: "Markov forecast horizon in trading days"
     default: 14
     min: 5
@@ -24,9 +25,23 @@ parameters:
 
 # Position Sizing Skill
 
+## Evidence checks
+
+Check public exchange notices for splits or halts before using an anomalous price. Distinguish illustrative capital from actual capital. Use the tightest applicable cap and round down to whole tradable units. Discuss gaps beyond the stop. Do not send balances to search.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Use this skill when the user asks about position sizing, portfolio allocation, or risk management for a specific ticker or portfolio.
 
 ## Workflow
+
+Check canonical.diagnostics.status and manualSynthesisForbidden first. With context_only,
+abstention, null scenarios or missing actionSignal, provide no size or trade.
+Require finite positive values. Long trades require stop < entry < target.
+Short trades require target < entry < stop. Reject zero risk or invalid direction.
+Use canonical.diagnostics.regimeState and canonical.actionSignal.actionLevels.
+
 
 ### Step 1 — Gather Portfolio Context
 
@@ -71,7 +86,7 @@ markov_distribution({
 **Extract:**
 - `actionSignal.actionLevels.stopLoss` — downside risk level
 - `actionSignal.sellProbability` — probability of downside
-- `metadata.regimeState` — current regime (bull/bear/sideways)
+- `canonical.diagnostics.regimeState` — current regime (bull/bear/sideways)
 - `scenarios.expectedReturn` — expected return over horizon
 
 Do not scale the size by `predictionConfidence`: in backtests (2026-11-25) the score did not predict whether a forecast was right, and the highest-scored fifth was the least accurate.
@@ -80,7 +95,7 @@ Do not scale the size by `predictionConfidence`: in backtests (2026-11-25) the s
 
 **Downside risk (for position sizing):**
 ```
-downsideRisk = (currentPrice - stopLoss) / currentPrice
+downsideRisk = abs(currentPrice - stopLoss) / currentPrice
 ```
 
 **Regime adjustment:**
@@ -97,10 +112,10 @@ Use the **Kelly-based fractional sizing** approach (conservative Kelly for swing
 ```
 portfolioValue = {{portfolioValue}}  // active parameter
 riskPerTrade = {{riskPerTrade}}  // active parameter (e.g. 0.01 for 1%)
-downsideRisk = (entryPrice - stopLoss) / entryPrice
+downsideRisk = abs(entryPrice - stopLoss) / entryPrice
 
 positionValue = (portfolioValue × riskPerTrade) / downsideRisk
-shares = positionValue / entryPrice
+shares = floor(positionValue / entryPrice)
 positionSizePct = positionValue / portfolioValue × 100
 ```
 
@@ -184,74 +199,13 @@ Present in this format:
 - Contribution to portfolio VaR: +X.X%
 ```
 
-### Step 7 — Provide Sizing Scenarios
+### Step 7 — Apply caps before rounding
 
-Show conservative/base/aggressive options:
-
-```
-**Sizing Scenarios:**
-
-| Scenario | Shares | Position Value | % Portfolio | Max Loss |
-|----------|--------|----------------|-------------|----------|
-| Conservative | XXX | $X,XXX | X% | $XXX |
-| Base (recommended) | XXX | $X,XXX | X% | $XXX |
-| Aggressive | XXX | $X,XXX | X% | $XXX |
-
-**Recommendation:** Use Base scenario for standard swing trade. Conservative if portfolio VaR > 15% or the position adds concentration. Aggressive (1.5× base risk) only with low correlation to existing holdings.
-```
-
----
-
-## Example Output
-
-```
-## NVDA Position Sizing Recommendation
-
-**Portfolio Context:**
-- Portfolio value: $100,000
-- Current portfolio volatility: 18% (annualized)
-- Portfolio VaR (95%): 2.8%
-- Portfolio Sharpe: 1.2
-
-**Markov Forecast:**
-- Regime state: bull
-- Buy probability: 64%
-- Expected return: +8.2%
-
-**Position Sizing (Risk-Based Method):**
-- Entry price: $118.50
-- Stop-loss: $109.00 (−8.0% downside)
-- Risk per trade: 1.0%
-- **Recommended position: 105 shares ($12,443)**
-- **Position size: 12.4% of portfolio**
-
-**Concentration Check:**
-- Correlation with existing holdings: medium (0.55 avg with tech positions)
-- Sector exposure: 35% post-trade (technology)
-- Flags: ⚠️ Sector concentration > 30% — consider the Conservative size
-
-**Alternative (Kelly Method):**
-- Kelly fraction: 18%
-- Half-Kelly: 9%
-- **Kelly-based position: 95 shares ($11,258)**
-
-**Risk Management:**
-- Maximum loss at stop: $998 (1.0% of portfolio)
-- Position beta: 1.65 (vs. S&P 500)
-- Contribution to portfolio VaR: +0.6%
-
-**Sizing Scenarios:**
-
-| Scenario | Shares | Position Value | % Portfolio | Max Loss |
-|----------|--------|----------------|-------------|----------|
-| Conservative | 95 | $11,258 | 11.3% | $901 |
-| Base (recommended) | 105 | $12,443 | 12.4% | $998 |
-| Aggressive | 158 | $18,723 | 18.7% | $1,501 |
-
-**Recommendation:** Use Conservative scenario due to sector concentration. Technology sector already at 35% — adding full position would bring to 48%, creating single-sector risk. If comfortable with concentration, Base scenario is acceptable in the bull regime.
-```
-
----
+Never exceed the user's risk budget, available capital or concentration limits.
+At $100,000 illustrative capital, 9% half-Kelly caps exposure at $9,000.
+At $118.50 per share, floor to 75 shares worth $8,887.50. At a $109 stop
+the planned loss is $712.50 before fees, slippage and gaps. Lower caps take
+precedence. Do not infer the user's balance from this illustration.
 
 ## Notes
 

@@ -1,3 +1,4 @@
+import { withSearchPolicy } from '../tools/search/policy.js';
 import { AIMessage } from '@langchain/core/messages';
 import { StructuredToolInterface } from '@langchain/core/tools';
 import { resolve, sep } from 'node:path';
@@ -33,6 +34,7 @@ const TOOLS_REQUIRING_APPROVAL = ['write_file', 'edit_file'] as const;
 /** Tools whose listed `action` values mutate persistent state and need approval. */
 const ACTIONS_REQUIRING_APPROVAL: Record<string, readonly string[]> = {
   heartbeat: ['update'],
+  memory_update: ['delete', 'edit', 'forget_insights'],
   forecast_lab_run: ['promote-approved', 'reset-live'],
 };
 /**
@@ -123,6 +125,7 @@ function isInsideForecastLabExperiments(path: string): boolean {
  * Executes tool calls and emits streaming tool lifecycle events.
  */
 export class AgentToolExecutor {
+  private readonly memoryApprovals = new WeakMap<object, object>();
   private readonly sessionApprovedTools: Set<string>;
   private readonly requestCacheMaxSize: number;
   private readonly pendingRequestsMaxSize: number;
@@ -193,7 +196,7 @@ export class AgentToolExecutor {
     const toolCalls = (response.tool_calls ?? []).filter((tc) => {
       if (tc.name === 'skill') {
         const skillName = tc.args.skill as string;
-        if (ctx.scratchpad.hasExecutedSkill(skillName)) return false;
+        if (ctx.scratchpad.hasExecutedSkill(skillName, tc.args)) return false;
       }
       return true;
     });
@@ -361,6 +364,9 @@ export class AgentToolExecutor {
     let trackedPendingPromise: Promise<string> | null = null;
 
     try {
+      if (ctx.searchPolicy?.offline && ['web_search', 'web_fetch', 'browser', 'x_search'].includes(toolName)) {
+        throw new Error('Web access disabled for this request');
+      }
       const tool = this.toolMap.get(toolName);
       if (!tool) {
         throw new Error(`Tool '${toolName}' not found`);
@@ -395,15 +401,19 @@ export class AgentToolExecutor {
 
       // Create a progress channel so subagent tools can stream status updates
       const channel = createProgressChannel();
+      const memoryPreview = this.memoryApprovals.get(toolArgs);
+      this.memoryApprovals.delete(toolArgs);
       const config = {
-        metadata: { onProgress: channel.emit },
+        metadata: { onProgress: channel.emit, memoryPreview },
         ...(this.signal ? { signal: this.signal } : {}),
       };
 
       // Launch tool invocation -- closes the channel when it settles and
       // converts the raw result to string immediately so the shared Promise
       // stored in pendingRequests is always Promise<string>.
-      const invocation = tool.invoke(toolArgs, config);
+      const invocation = ctx.searchPolicy
+        ? withSearchPolicy(ctx.searchPolicy, () => tool.invoke(toolArgs, config))
+        : tool.invoke(toolArgs, config);
       const resultPromise: Promise<string> = (
         UNTIMED_TOOLS.has(toolName) ? invocation : withToolTimeout(invocation, this.toolTimeoutMs, toolName)
       ).then(
@@ -493,14 +503,26 @@ export class AgentToolExecutor {
     toolName: string,
     toolArgs: Record<string, unknown>,
   ): AsyncGenerator<ToolExecutionEvent, boolean> {
-    if (!this.requiresApproval(toolName, toolArgs) || this.sessionApprovedTools.has(toolName)) return true;
-    const decision = (await this.requestToolApproval?.({ tool: toolName, args: toolArgs })) ?? 'deny';
+    if (!this.requiresApproval(toolName, toolArgs) || (toolName !== 'memory_update' && this.sessionApprovedTools.has(toolName))) return true;
+    let preview;
+    if (toolName === 'memory_update') {
+      if (!this.toolMap.has(toolName)) return false;
+      try {
+        const { previewMemoryChange } = await import('../tools/memory/memory-update.js');
+        preview = await previewMemoryChange(toolArgs);
+      } catch (error) {
+        yield { type: 'tool_error', tool: toolName, error: String(error) };
+        return false;
+      }
+    }
+    const decision = (await this.requestToolApproval?.({ tool: toolName, args: preview ?? toolArgs })) ?? 'deny';
     yield { type: 'tool_approval', tool: toolName, args: toolArgs, approved: decision };
     if (decision === 'deny') {
       yield { type: 'tool_denied', tool: toolName, args: toolArgs };
       return false;
     }
-    if (decision === 'allow-session') {
+    if (preview) this.memoryApprovals.set(toolArgs, preview);
+    if (decision === 'allow-session' && toolName !== 'memory_update') {
       const isFileTool = (TOOLS_REQUIRING_APPROVAL as readonly string[]).includes(toolName);
       for (const name of isFileTool ? TOOLS_REQUIRING_APPROVAL : [toolName]) {
         this.sessionApprovedTools.add(name);

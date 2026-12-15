@@ -198,6 +198,56 @@ describe('MemoryManager.loadSessionContext — insight TTL', () => {
     await rm(baseDir, { recursive: true, force: true });
   });
 
+  it('reads session results by reference and rejects a replaced transcript', async () => {
+    const history = join('.cramer-short', 'messages', 'chat_history.json');
+    await mkdir(dirname(history), { recursive: true });
+    await writeFile(history, JSON.stringify({ messages: [
+      { id: 'm1', timestamp: '2026-01-01', userMessage: 'AAPL', agentResponse: 'Appleseed' },
+    ] }));
+    const manager = Reflect.construct(MemoryManager, [{
+      enabled: true, indexSessions: true, embeddingProvider: 'none', chunkTokens: 400, chunkOverlapTokens: 80,
+      watchDebounceMs: 1000, maxResults: 6, minScore: 0, textWeight: 1, vectorWeight: 0,
+    }]) as MemoryManager;
+    const [hit] = await manager.search('Appleseed', { minScore: 0 });
+    expect(hit?.path).toStartWith('session:');
+    expect(hit?.observedAt).toBe('2026-01-01');
+    await expect(manager.get({ path: hit!.path + ':1' })).rejects.toThrow();
+    expect((await manager.get({ path: hit!.path })).text).toContain('Appleseed');
+    await writeFile(history, JSON.stringify({ messages: [] }));
+    await expect(manager.get({ path: hit!.path })).rejects.toThrow(/stale/i);
+    manager['indexer']?.stopWatching();
+    manager['db']?.close();
+  });
+
+  it('keeps forgotten financial excerpts out of rebuilt session indexes', async () => {
+    const history = join('.cramer-short', 'messages', 'chat_history.json');
+    await mkdir(dirname(history), { recursive: true });
+    const text = 'Appleseed private valuation';
+    await writeFile(history, JSON.stringify({ messages: [
+      { id: 'm1', timestamp: '2026-01-01', userMessage: 'AAPL', agentResponse: text },
+      { id: 'm2', timestamp: '2026-01-02', userMessage: 'ABC', agentResponse: 'Keepword' },
+    ] }));
+    const manager = Reflect.construct(MemoryManager, [{
+      enabled: true, indexSessions: true, embeddingProvider: 'none', chunkTokens: 400, chunkOverlapTokens: 80,
+      watchDebounceMs: 1000, maxResults: 6, minScore: 0, textWeight: 1, vectorWeight: 0,
+    }]) as MemoryManager;
+    try {
+      await manager.initialize();
+      const store = manager.getFinancialStore()!;
+      const id = await store.storeInsight({ ticker: 'AAPL', content: text, tags: [] });
+      expect(await manager.search('Appleseed')).toHaveLength(1);
+      const preview = store.previewDeletion('AAPL', undefined, id);
+      store.forget('AAPL', undefined, id, preview.version);
+      await manager.sync({ force: true });
+      expect(await manager.search('Appleseed')).toHaveLength(0);
+      expect(await manager.search('Keepword')).toHaveLength(1);
+      expect(await Bun.file(history).text()).toContain(text);
+    } finally {
+      manager['indexer']?.stopWatching();
+      manager['db']?.close();
+    }
+  });
+
   it('excludes expired insights and keeps fresh ones', async () => {
     const manager = await MemoryManager.get();
     const financialStore = manager.getFinancialStore();
@@ -214,4 +264,15 @@ describe('MemoryManager.loadSessionContext — insight TTL', () => {
     expect(ctx.text).toContain('Fresh valuation note');
     expect(ctx.text).not.toContain('Expired analyst note');
   });
+});
+
+it('disabled manager exposes no files or session context and rejects writes', async () => {
+  const manager = Reflect.construct(MemoryManager, [{ enabled: false }]) as MemoryManager;
+  const store = manager['store'];
+  store.listMemoryFiles = async () => ['private.md'];
+  store.loadSessionContext = async () => ({ text: 'private', filesLoaded: [], tokenEstimate: 1 });
+  store.appendMemoryFile = async () => {};
+  expect(await manager.listFiles()).toEqual([]);
+  expect((await manager.loadSessionContext()).text).toBe('');
+  await expect(manager.appendLongTermMemory('private')).rejects.toThrow(/disabled/);
 });

@@ -10,6 +10,13 @@ description: >
 
 # Geopolitics OSINT Skill
 
+## Evidence checks
+
+Verify the effective date against the official gazette. Count syndicated copies as one report. Separate observed event, disputed attribution and exposure. Compare temporary and structural effects. Store only established findings, when permitted, under `geopolitics-osint` with ticker GLOBAL. Never export watchlist details.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 ## Purpose
 Produce a structured geopolitical briefing that:
 1. Identifies key events in the last 24–72 hours related to the user's query

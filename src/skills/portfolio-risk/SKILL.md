@@ -5,6 +5,13 @@ description: Analyse portfolio risk metrics — VaR, Sharpe ratio, correlation m
 
 # Portfolio Risk Analysis Skill
 
+## Evidence checks
+
+Label every aggregate from `portfolio_risk` as an equal-weight scenario even with supplied shares. Never present it as actual portfolio risk. Distinguish concentration by sector from common factor exposure. For a changed fund mandate check a dated issuer factsheet without sending the portfolio.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Use this skill when the user asks about portfolio risk, Value at Risk (VaR), Sharpe ratio, correlation between holdings, max drawdown, or position-sizing guidance.
 
 ## Workflow

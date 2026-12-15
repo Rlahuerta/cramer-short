@@ -87,7 +87,7 @@ name: param-test
 description: Skill for testing params
 ${params}
 ---
-Discount rate: {{wacc}}, Growth: {{growth_rate}}, Years: {{years}}
+Discount rate: {{wacc}}
 `;
 }
 

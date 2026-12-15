@@ -1,3 +1,4 @@
+import { authorizeSearch } from '../search/policy.js';
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { chromium } from 'playwright';
@@ -658,6 +659,7 @@ export function createBrowserTool(options: { runtime?: BrowserRuntime } = {}): D
       request: actRequestSchema.optional().describe('Request object for act action'),
     }),
     func: async ({ action, url, maxChars, request }, _runManager, config?: RunnableConfig) => {
+      authorizeSearch(JSON.stringify({ url, request }), false);
       const signal = config?.signal;
       let shouldCloseBrowser = action === 'close';
 

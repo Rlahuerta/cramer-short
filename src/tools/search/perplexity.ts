@@ -1,3 +1,4 @@
+import { authorizeSearch } from '../search/policy.js';
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { formatToolResult, wrapSearchResults } from '../types.js';
@@ -58,6 +59,7 @@ export const perplexitySearch = new DynamicStructuredTool({
     query: z.string().max(10_000).describe('The search query to look up on the web'),
   }),
   func: async (input) => {
+    authorizeSearch(input.query);
     try {
       const res = await callPerplexity(input.query);
       const content = res.choices?.[0]?.message?.content ?? '';

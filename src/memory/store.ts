@@ -1,5 +1,8 @@
+import { hashContent } from './session-files.js';
 import { MS_PER_DAY } from '../utils/time.js';
-import { mkdir, readdir, readFile, rename } from 'node:fs/promises';
+import { MemoryDatabase } from './database.js';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import { join, normalize, relative } from 'node:path';
 import type { DreamMeta, MemoryReadOptions, MemoryReadResult, MemorySessionContext } from './types.js';
 import { estimateTokens } from '../utils/tokens.js';
@@ -29,19 +32,11 @@ export function formatDailyFileName(date: Date = new Date()): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}.md`;
 }
 
-// Per-file write queue shared by all MemoryStore instances, so parallel tool calls
-// cannot interleave a read-modify-write and drop each other's changes.
-// ponytail: in-process only; a second process writing the same file can still race.
-const fileLocks = new Map<string, Promise<unknown>>();
-
-function withFileLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
-  const run = (fileLocks.get(path) ?? Promise.resolve()).then(fn);
-  const tail = run.catch(() => {});
-  fileLocks.set(path, tail);
-  void tail.then(() => {
-    if (fileLocks.get(path) === tail) fileLocks.delete(path);
-  });
-  return run;
+// Keep line numbers stable for citations. Never modify the original user file here.
+export function eligibleNote(file: string, text: string): string {
+  return file === FINANCE_FILE
+    ? text.replace(/^- [A-Z0-9.-]+(?: \([^\n)]*\))?: routing=(?:fmp-ok|fmp-premium|yahoo-ok|web-fallback) — .*$/gm, '')
+    : text;
 }
 
 export class MemoryStore {
@@ -84,40 +79,83 @@ export class MemoryStore {
     });
   }
 
+  async recoverPendingDream(): Promise<void> {
+    if (existsSync(join(this.getMemoryDir(), '.dream-pending.json'))) {
+      await this.withWriter(async () => {});
+    }
+  }
+
+  /** SQLite releases its writer lock even if a process crashes mid-publication. */
+  async withWriter<T>(fn: () => Promise<T>): Promise<T> {
+    await this.ensureDirectoryExists();
+    const db = await MemoryDatabase.openSqlite(join(this.getMemoryDir(), '.writer.sqlite'));
+    try {
+      db.exec('PRAGMA busy_timeout=0');
+      for (let attempt = 0; ; attempt++) {
+        try {
+          db.exec('BEGIN IMMEDIATE');
+          break;
+        } catch (error) {
+          if (attempt >= 500 || !/busy|locked/i.test(String(error))) throw error;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      }
+      const journal = join(this.getMemoryDir(), '.dream-pending.json');
+      if (existsSync(journal)) {
+        const pending = JSON.parse(await readFile(journal, 'utf8'));
+        for (const name of [LONG_TERM_FILE, FINANCE_FILE]) {
+          const { before, after } = pending[name];
+          if (await this.readMemoryFileStrict(name) === after && typeof before === 'string') {
+            await atomicWriteFile(this.resolveMemoryPath(name), before);
+          }
+        }
+        await unlink(journal);
+      }
+      return await fn();
+    } finally {
+      db.close();
+    }
+  }
+
   async writeMemoryFile(path: string, content: string): Promise<void> {
-    const resolved = this.resolveMemoryPath(path);
-    await atomicWriteFile(resolved, content);
+    await this.withWriter(() => atomicWriteFile(this.resolveMemoryPath(path), content));
   }
 
   async appendMemoryFile(path: string, content: string): Promise<void> {
-    return withFileLock(this.resolveMemoryPath(path), async () => {
+    return this.withWriter(async () => {
       // Only a missing file starts empty; any other read error must not be replaced by the new text.
       const previous = await this.readMemoryFileStrict(path);
       const separator = previous.endsWith('\n') || previous.length === 0 ? '' : '\n';
-      await this.writeMemoryFile(path, `${previous}${separator}${content}`);
+      await atomicWriteFile(this.resolveMemoryPath(path), `${previous}${separator}${content}`);
     });
   }
 
-  async editInMemoryFile(path: string, oldText: string, newText: string): Promise<boolean> {
-    return withFileLock(this.resolveMemoryPath(path), async () => {
-      const content = await this.readMemoryFile(path);
+  async version(path: string): Promise<string> {
+    return hashContent(await this.readMemoryFileStrict(path));
+  }
+
+  async editInMemoryFile(path: string, oldText: string, newText: string, version?: string): Promise<boolean> {
+    return this.withWriter(async () => {
+      const content = await this.readMemoryFileStrict(path);
+      if (version && hashContent(content) !== version) throw new Error('Memory changed after preview');
       if (!content.includes(oldText)) {
         return false;
       }
       const updated = content.replace(oldText, () => newText);
-      await this.writeMemoryFile(path, updated);
+      await atomicWriteFile(this.resolveMemoryPath(path), updated);
       return true;
     });
   }
 
-  async deleteFromMemoryFile(path: string, textToDelete: string): Promise<boolean> {
-    return withFileLock(this.resolveMemoryPath(path), async () => {
-      const content = await this.readMemoryFile(path);
+  async deleteFromMemoryFile(path: string, textToDelete: string, version?: string): Promise<boolean> {
+    return this.withWriter(async () => {
+      const content = await this.readMemoryFileStrict(path);
+      if (version && hashContent(content) !== version) throw new Error('Memory changed after preview');
       if (!content.includes(textToDelete)) {
         return false;
       }
       const updated = content.replace(textToDelete, '').replace(/\n{3,}/g, '\n\n');
-      await this.writeMemoryFile(path, updated);
+      await atomicWriteFile(this.resolveMemoryPath(path), updated);
       return true;
     });
   }
@@ -160,7 +198,7 @@ export class MemoryStore {
 
     let tokenEstimate = 0;
     for (const file of candidates) {
-      const content = (await this.readMemoryFile(file)).trim();
+      const content = eligibleNote(file, await this.readMemoryFile(file)).trim();
       if (!content) {
         continue;
       }
@@ -231,7 +269,8 @@ export class MemoryStore {
     const memoryDir = this.getMemoryDir();
     const archiveDir = join(memoryDir, ARCHIVE_DIRNAME);
     await mkdir(archiveDir, { recursive: true });
-    await rename(join(memoryDir, filename), join(archiveDir, filename));
+    const target = join(archiveDir, filename);
+    await rename(join(memoryDir, filename), existsSync(target) ? target + '.' + crypto.randomUUID() : target);
   }
 
   resolveMemoryPath(path: string): string {

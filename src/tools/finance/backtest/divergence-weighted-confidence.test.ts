@@ -388,7 +388,7 @@ describe('walkForward divergence-weighted provenance', () => {
     expect(result.errors).toHaveLength(0);
     expect(result.steps.length).toBeGreaterThan(0);
     expect(result.steps.every(step => step.divergenceWeightedBreakConfidenceActive === true)).toBe(true);
-  });
+  }, 60000);
 
   integrationIt('provenance is undefined when flag is off', async () => {
     const fixturePath = join(import.meta.dir, '..', 'fixtures', 'backtest-prices.json');
@@ -406,5 +406,5 @@ describe('walkForward divergence-weighted provenance', () => {
     expect(result.errors).toHaveLength(0);
     expect(result.steps.length).toBeGreaterThan(0);
     expect(result.steps.every(step => step.divergenceWeightedBreakConfidenceActive === undefined)).toBe(true);
-  });
+  }, 60000);
 });

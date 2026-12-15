@@ -5,6 +5,13 @@ description: Analyze Trump political pressure levels and estimate the probabilit
 
 # Trump Pressure Index Analysis
 
+## Evidence checks
+
+Check the Federal Register for amendments and effective dates. Separate statements, signed action and implementation. Compare a plausible macro explanation. Do not infer causation from a proxy or convert missing inputs to zero.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Perform a comprehensive analysis of political/market pressure on Trump and estimate TACO (Trump Always Chickens Out) probability.
 
 ## Steps

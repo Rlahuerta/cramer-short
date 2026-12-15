@@ -307,10 +307,12 @@ describe('exit messages', () => {
       ['dcf-valuation', 'full-analysis', 'peer-comparison', 'probability_assessment', 'short-thesis'],
     );
     expect(skillArgs.every((args) => args.args === 'MSFT')).toBe(true);
-    // One extra turn: the first report is turned back with the missing sub-skills loaded.
-    expect(script.prompts).toHaveLength(3);
+    // One turn to load missing instructions and one to recover missing data.
+    expect(script.prompts).toHaveLength(4);
+    expect(script.prompts[3]).toContain('fetch missing evidence');
     expect(script.prompts[2]).toContain('peer-comparison, short-thesis, probability_assessment');
-    expect(doneOf(events).answer).toContain('Report from the four sub-skills');
+    expect(doneOf(events).answer).toContain('MSFT research is partial');
+    expect(JSON.stringify(events.filter(event => event.type === 'answer_chunk'))).not.toContain('Report from the four sub-skills');
   });
 
   it('reports a user abort during final synthesis as a cancellation, not a timeout', async () => {
@@ -540,7 +542,7 @@ describe('Agent — parallelToolLimit wiring', () => {
 });
 
 describe('web_search fallback note after a tool error', () => {
-  const NOTE = 'you MUST call web_search next';
+  const NOTE = 'if permitted and within budget, call web_search next';
   const call = (name: string, id: string): ToolCall => ({ id, name, args: { query: 'ZZZ revenue' }, type: 'tool_call' });
 
   async function promptAfterFailedTool(opts: { webSearch: 'missing' | 'available' | 'called' }): Promise<string> {
@@ -575,4 +577,18 @@ describe('web_search fallback note after a tool error', () => {
   it('leaves the note out once web_search has run', async () => {
     expect(await promptAfterFailedTool({ webSearch: 'called' })).not.toContain(NOTE);
   });
+});
+
+it('loads a parameterized skill with the requested WACC and accepts a correction', async () => {
+  const request = (wacc: number): ToolCall => ({
+    name: 'skill', id: String(wacc), type: 'tool_call',
+    args: { skill: 'dcf-valuation', args: 'ABC', params: { wacc } },
+  });
+  script.responses = [[request(0.99)], [request(0.11)], 'Done'];
+  const agent = await Agent.create({ maxIterations: 6, memoryEnabled: false });
+  const done = doneOf(await collect(agent.run('Use the dcf-valuation skill for ABC at WACC 11%')));
+  const calls = done.toolCalls.filter(c => c.tool === 'skill');
+  expect(calls).toHaveLength(2);
+  expect(calls[0]?.result).toStartWith('Error:');
+  expect(calls[1]?.result).toContain('0.11 (override)');
 });

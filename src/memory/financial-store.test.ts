@@ -194,10 +194,10 @@ describe('financial-tags', () => {
 });
 
 describe('getTtlMs / isExpired', () => {
-  it('routing tags never expire', () => {
-    expect(getTtlMs(['routing:fmp-ok'])).toBe(Infinity);
-    expect(getTtlMs(['routing:fmp-premium'])).toBe(Infinity);
-    expect(isExpired({ tags: ['routing:yahoo-ok'], updatedAt: 0 })).toBe(false);
+  it('routing tags expire after seven days', () => {
+    expect(getTtlMs(['routing:fmp-ok'])).toBe(7 * 86400000);
+    expect(getTtlMs(['routing:fmp-premium'])).toBe(7 * 86400000);
+    expect(isExpired({ tags: ['routing:yahoo-ok'], updatedAt: 0 })).toBe(true);
   });
 
   it('analysis:consensus expires after 7 days', () => {
@@ -268,7 +268,7 @@ describe('recallByTicker TTL filtering', () => {
     expect(results).toHaveLength(1);
   });
 
-  it('routing insights are never filtered even when very old', async () => {
+  it('routing insights are filtered even when very old', async () => {
     const id = await store2.storeInsight({
       ticker: 'VWS.CO',
       content: 'routing insight',
@@ -279,7 +279,7 @@ describe('recallByTicker TTL filtering', () => {
       id,
     );
     const results = store2.recallByTicker('VWS.CO');
-    expect(results).toHaveLength(1);
+    expect(results).toHaveLength(0);
   });
 
   it('analyst consensus entries expire after 7 days', async () => {
@@ -304,4 +304,57 @@ describe('recallByTicker TTL filtering', () => {
     const results = store2.search('Tesla old note');
     expect(results).toHaveLength(0);
   });
+});
+
+it('keeps identical research in separate namespaces across restarts', async () => {
+  const fact = { ticker: 'ABC', content: 'Margins rose', tags: ['analysis:thesis'] };
+  const id = await store.storeInsight({ ...fact, namespace: 'dcf' });
+  const peer = await store.storeInsight({ ...fact, namespace: 'peer-comparison' });
+  expect(peer).not.toBe(id);
+  db.close();
+  db = await MemoryDatabase.create(dbPath);
+  store = new FinancialMemoryStore(db);
+  expect(await store.storeInsight({ ...fact, namespace: 'dcf' })).toBe(id);
+  expect(store.recallByTicker('ABC', 'peer-comparison').map(row => row.id)).toEqual([peer]);
+});
+
+it('does not make mixed routing and consensus permanent', () => {
+  expect(getTtlMs(['routing:fmp-ok', 'analysis:consensus'])).toBe(7 * 86400000);
+});
+
+it('reconciles changed and removed holdings without deleting independent analysis', async () => {
+  const { seedWatchlistEntriesCore } = await import('./auto-store-core.js');
+  const get = async () => ({ getFinancialStore: () => store });
+  await store.storeInsight({ ticker: 'ABC', tags: [], content: 'Keep this thesis' });
+  await seedWatchlistEntriesCore([{ ticker: 'ABC', shares: 1 }], get);
+  await seedWatchlistEntriesCore([{ ticker: 'ABC', shares: 2 }], get);
+  expect(store.search('shares').map(row => row.content)).toEqual([expect.stringContaining('2 shares')]);
+  await seedWatchlistEntriesCore([], get);
+  expect(store.recallByTicker('ABC').map(row => row.content)).toEqual(['Keep this thesis']);
+});
+
+it('migrates a legacy financial hash without changing row IDs or edges', async () => {
+  const id = db.upsertInsight({ ticker: 'ABC', tags: '[]', content: 'Margins', contentHash: 'old', namespace: 'dcf' });
+  const related = await store.storeInsight({ ticker: 'ABC', tags: [], content: 'Risks', namespace: 'dcf' });
+  store.addEdge(id, related, EdgeRelations.CAUSES);
+  db['db'].exec("DELETE FROM meta WHERE key='scoped_identity_v1'");
+  db.close();
+  db = await MemoryDatabase.create(dbPath);
+  store = new FinancialMemoryStore(db);
+  expect(await store.storeInsight({ ticker: 'ABC', tags: [], content: 'Margins', namespace: 'dcf' })).toBe(id);
+  expect(store.getRelatedInsights(id)[0]?.insight.id).toBe(related);
+  expect(store.search('Margins')[0]?.id).toBe(id);
+});
+
+it('forgets only the previewed insight and dependent edges, and rejects replay', async () => {
+  const id = await store.storeInsight({ ticker: 'ABC', content: 'Old forecast', tags: [], namespace: 'dcf' });
+  const peer = await store.storeInsight({ ticker: 'ABC', content: 'Old forecast', tags: [], namespace: 'peer' });
+  store.addEdge(id, peer, EdgeRelations.UPDATES);
+  const preview = store.previewDeletion('ABC', 'dcf', id);
+  expect(preview.ids).toEqual([id]);
+  expect(preview.edges).toBe(1);
+  store.forget('ABC', 'dcf', id, preview.version);
+  expect(store.search('forecast').map(row => row.id)).toEqual([peer]);
+  expect(db.getEdgesForInsight(peer)).toEqual([]);
+  expect(() => store.forget('ABC', 'dcf', id, preview.version)).toThrow();
 });

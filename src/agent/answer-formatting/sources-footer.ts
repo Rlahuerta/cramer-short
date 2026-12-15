@@ -1,6 +1,6 @@
 /**
  * Build a compact Sources footer from a deduplicated list of URLs.
- * Only appended to answers when the model hasn't already cited inline links.
+ * The caller excludes links already cited inline.
  * Limits to 10 URLs to keep the footer scannable.
  *
  * Social media post URLs (Reddit, X/Twitter, etc.) are excluded — these are

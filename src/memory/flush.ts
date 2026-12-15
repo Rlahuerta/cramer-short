@@ -1,3 +1,4 @@
+import { memoryAllowed } from '../utils/memory-policy.js';
 import { callLlm } from '../model/llm.js';
 import { MemoryManager } from './index.js';
 import { getContextThreshold } from '../utils/tokens.js';
@@ -78,6 +79,7 @@ export async function runMemoryFlush(params: {
   signal?: AbortSignal;
   thinkOverride?: boolean;
 }): Promise<{ flushed: boolean; written: boolean; content?: string }> {
+  if (!memoryAllowed()) return { flushed: false, written: false };
   const existingSection = params.existingMemory
     ? `\nAlready stored in memory (do not repeat these facts):\n${params.existingMemory}\n`
     : '';

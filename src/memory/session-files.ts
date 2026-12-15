@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 export type SessionEntry = {
+  id: string;
   /** Formatted text: "User: ...\nAssistant: ..." */
   content: string;
   /** SHA-256 of content for change detection. */
@@ -29,7 +30,7 @@ type ChatHistoryFile = {
   messages: ChatHistoryMessage[];
 };
 
-function hashContent(content: string): string {
+export function hashContent(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
 
@@ -71,6 +72,7 @@ export async function parseSessionTranscripts(chatHistoryPath: string): Promise<
     const content = `User: ${userPart}\n\nAssistant:\n\n${assistantPart}`;
 
     entries.push({
+      id: msg.id,
       content,
       contentHash: hashContent(content),
       timestamp: msg.timestamp,

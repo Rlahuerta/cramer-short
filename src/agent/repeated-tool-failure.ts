@@ -37,17 +37,13 @@ function sortValue(value: unknown): unknown {
  * True when a prior scratchpad record has the same tool name, equivalent
  * arguments, and an error-like result — i.e. re-running this exact call would
  * just fail the same way again. A `skill` call also counts once that skill has
- * run at all: its instructions are already in context, and the executor
- * would silently drop the repeat anyway.
+ * run with the same arguments. Different parameters and subjects are independent.
  */
 export function isRepeatedFailingToolCall(call: ModelToolCall, records: ToolCallRecord[]): boolean {
-  if (call.name === 'skill' && records.some((r) => r.tool === 'skill' && r.args?.skill === call.args?.skill)) {
-    return true;
-  }
   const signature = stableStringifyArgs(call.args ?? {});
   return records.some((record) =>
     record.tool === call.name
-    && hasErrorLikeToolResult(record.result)
+    && (call.name === 'skill' || hasErrorLikeToolResult(record.result))
     && stableStringifyArgs(record.args ?? {}) === signature,
   );
 }
@@ -63,7 +59,13 @@ export function partitionRepeatedFailingToolCalls(
   const executable: ModelToolCall[] = [];
   const skipped: ModelToolCall[] = [];
 
+  const seen = new Set<string>();
   for (const call of response.tool_calls ?? []) {
+    if (call.name === 'skill') {
+      const key = stableStringifyArgs(call.args);
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
     if (isRepeatedFailingToolCall(call, records)) {
       skipped.push(call);
     } else {

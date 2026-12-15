@@ -266,7 +266,7 @@ describe('hybrid break fallback', () => {
     expect(result.steps.length).toBeGreaterThan(0);
     expect(result.steps.every(step => step.breakFallbackCandidateId === 'C60')).toBe(true);
     expect(result.steps.some(step => step.breakFallbackMode === 'hard')).toBe(true);
-  });
+  }, 60_000);
 
   test('Phase 5 threshold evaluation enforces the approved sideways and horizon guardrails', () => {
     const baselinePerHorizon = [

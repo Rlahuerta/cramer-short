@@ -21,7 +21,7 @@
  * Local opt-out:
  *   SKIP_INTEGRATION=1 — disable integration tests locally
  */
-import { it } from 'bun:test';
+import { afterAll, it } from 'bun:test';
 import { getE2EDynamicSkipReason, getE2EPreflightStatus, markE2ESkippedFromError } from './e2e-helpers.js';
 import { getBooleanEnv } from './env.js';
 
@@ -43,23 +43,36 @@ if (initialE2EPreflight && !initialE2EPreflight.available) {
 /** Use instead of `it` for tests that hit real external APIs (no LLM). */
 export const integrationIt: typeof it = RUN_INTEGRATION ? it : it.skip;
 
+const live = { attempted: 0, completed: 0, skipped: 0, failed: 0 };
+if (RUN_E2E) afterAll(() => console.log(JSON.stringify({ e2eCases: live })));
+
 function createGuardedE2EIt(): typeof it {
   // Bun's `it` carries helper properties on its callable value; this wrapper
   // preserves the public test function shape while interposing E2E skip logic.
   return ((label: string, fn: () => void | Promise<unknown>, options?: Parameters<typeof it>[2]) => {
+    if (!initialE2EPreflight?.available) {
+      live.skipped++;
+      it.skip(label, fn, options);
+      return;
+    }
     it(label, async () => {
       const skipReason = getE2EDynamicSkipReason();
       if (skipReason) {
+        live.skipped++;
         console.warn(skipReason);
         return;
       }
 
       try {
+        live.attempted++;
         await fn();
+        live.completed++;
       } catch (error) {
         if (markE2ESkippedFromError(error)) {
+          live.skipped++;
           return;
         }
+        live.failed++;
         throw error;
       }
     }, options);
@@ -70,4 +83,4 @@ const guardedE2EIt: typeof it = createGuardedE2EIt();
 
 /** Use instead of `it` for tests that run the full Cramer-Short agent against Ollama. */
 export const e2eIt: typeof it =
-  RUN_E2E && (initialE2EPreflight?.available ?? false) ? guardedE2EIt : it.skip;
+  RUN_E2E ? guardedE2EIt : it.skip;

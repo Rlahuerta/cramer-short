@@ -10,6 +10,13 @@ description: >
 
 # Sector Overview Skill
 
+## Evidence checks
+
+Check the original statistical release and the macro vintage available at the requested cutoff. Exclude later revisions. Report coverage and the breadth denominator, then compare the move with and without the largest constituent.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Top-down sector analysis from macro backdrop to actionable investment ideas.
 
 ## Workflow

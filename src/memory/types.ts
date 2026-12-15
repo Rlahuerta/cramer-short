@@ -57,6 +57,7 @@ export interface MemorySearchResult {
   score: number;
   source: 'vector' | 'keyword' | 'both';
   contentSource?: ContentSource;
+  observedAt?: string;
   updatedAt?: number;
   /** Ranking breakdown for transparency: "v=0.843 k=0.210 src=both" */
   explanation?: string;

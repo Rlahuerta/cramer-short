@@ -1,3 +1,5 @@
+import { hashContent, type SessionEntry } from './session-files.js';
+import { computeHash } from './financial-store.js';
 import { mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type {
@@ -229,7 +231,12 @@ export class MemoryDatabase {
     memoryDb.db.exec('PRAGMA journal_mode=WAL');
     memoryDb.db.exec(CREATE_SCHEMA_SQL);
     memoryDb.db.exec(FINANCIAL_SCHEMA_SQL);
-    memoryDb.runMigrations();
+    try {
+      memoryDb.runMigrations(path);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
     return memoryDb;
   }
 
@@ -247,7 +254,7 @@ export class MemoryDatabase {
     }
   }
 
-  private runMigrations(): void {
+  private runMigrations(path: string): void {
     const columns = this.db.query<{ name: string }>('PRAGMA table_info(chunks)').all();
     const colNames = new Set(columns.map((c) => c.name));
 
@@ -263,6 +270,23 @@ export class MemoryDatabase {
     const fiColNames = new Set(fiColumns.map((c) => c.name));
     if (!fiColNames.has('namespace')) {
       this.db.exec('ALTER TABLE financial_insights ADD COLUMN namespace TEXT');
+    }
+
+    if (!this.db.query("SELECT 1 FROM meta WHERE key='scoped_identity_v1'").get()) {
+      if (this.db.query('SELECT 1 FROM financial_insights LIMIT 1').get()) {
+        this.db.query('VACUUM INTO ?').run(path + '.before-scope-' + crypto.randomUUID() + '.bak');
+      }
+      this.transaction(() => {
+        const rows = this.db.query<FinancialInsightRecord>('SELECT * FROM financial_insights').all();
+        const hashes = rows.map(row => computeHash(row.ticker, row.content, row.namespace));
+        if (new Set(hashes).size !== rows.length) throw new Error('Duplicate financial identities during migration');
+        const update = this.db.query('UPDATE financial_insights SET content_hash = ? WHERE id = ?');
+        rows.forEach((row, i) => update.run(hashes[i], row.id));
+        this.db.exec(`DROP INDEX idx_chunks_hash;
+          CREATE UNIQUE INDEX idx_chunks_hash ON chunks(content_hash, file_path, start_line, end_line, source);
+          INSERT INTO financial_insights_fts(financial_insights_fts) VALUES('integrity-check');
+          INSERT INTO meta(key,value) VALUES('scoped_identity_v1','1');`);
+      });
     }
 
     // If sqlite-vec is enabled, restore vec table from persisted dimension and backfill.
@@ -334,7 +358,7 @@ export class MemoryDatabase {
     }
   }
 
-  private static async openSqlite(path: string): Promise<SqliteDatabase> {
+  static async openSqlite(path: string): Promise<SqliteDatabase> {
     // Prefer bun:sqlite when running under Bun; fall back to better-sqlite3 for Node.js
     try {
       const sqlite = await import('bun:sqlite');
@@ -370,6 +394,26 @@ export class MemoryDatabase {
   }
 
   // ── Financial Insights ─────────────────────────────────────────────────────
+
+  private transaction<T>(operation: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  purgeSessions(): number {
+    return this.transaction(() => {
+      const removed = this.deleteChunksForFile('sessions/chat_history.json');
+      this.db.exec('DELETE FROM embedding_cache WHERE content_hash NOT IN (SELECT content_hash FROM chunks)');
+      return removed;
+    });
+  }
 
   upsertInsight(params: {
     ticker: string;
@@ -458,6 +502,7 @@ export class MemoryDatabase {
     query: string,
     maxResults: number,
     filter?: { ticker?: string; namespace?: string },
+    offset = 0,
   ): FinancialInsightRecord[] {
     const sanitized = buildFtsQuery(query);
     if (!sanitized) return [];
@@ -477,9 +522,9 @@ export class MemoryDatabase {
       : '';
     const rows = this.db
       .query<{ insight_id: number; rank: number }>(
-        `SELECT insight_id, bm25(financial_insights_fts) AS rank FROM financial_insights_fts WHERE financial_insights_fts MATCH ?${scope} ORDER BY rank LIMIT ?`,
+        `SELECT insight_id, bm25(financial_insights_fts) AS rank FROM financial_insights_fts WHERE financial_insights_fts MATCH ?${scope} ORDER BY rank, insight_id LIMIT ? OFFSET ?`,
       )
-      .all(sanitized, ...args, maxResults);
+      .all(sanitized, ...args, maxResults, offset);
     const ids = rows.map((r) => r.insight_id);
     if (ids.length === 0) return [];
     const placeholders = ids.map(() => '?').join(',');
@@ -492,10 +537,59 @@ export class MemoryDatabase {
       .filter((record): record is FinancialInsightRecord => Boolean(record));
   }
 
-  loadRecentInsights(limit: number): FinancialInsightRecord[] {
+  loadRecentInsights(limit: number, unscoped = false): FinancialInsightRecord[] {
     return this.db
-      .query<FinancialInsightRecord>('SELECT * FROM financial_insights ORDER BY updated_at DESC LIMIT ?')
+      .query<FinancialInsightRecord>(`SELECT * FROM financial_insights ${unscoped ? 'WHERE namespace IS NULL' : ''} ORDER BY updated_at DESC LIMIT ?`)
       .all(limit);
+  }
+
+  /** Only keep digests. The original conversation log is never edited. */
+  excludeSessionCopy(content: string): void {
+    if (!content.trim()) return;
+    const key = 'forgotten:' + hashContent(content.trim());
+    this.db.query('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)').run(key, '1');
+  }
+
+  eligibleSessions(entries: SessionEntry[]): SessionEntry[] {
+    const excluded = new Set(this.db.query<{ key: string }>(
+      "SELECT key FROM meta WHERE key LIKE 'forgotten:%'",
+    ).all().map(row => row.key.slice('forgotten:'.length)));
+    if (!excluded.size) return entries;
+    return entries.filter(entry => {
+      const blocks = entry.content.split('\n\nAssistant:\n\n');
+      return ![...blocks, ...entry.content.split('\n')].some(text => excluded.has(hashContent(text.trim())));
+    });
+  }
+
+  deleteInsights(ids: number[], verify: () => void): void {
+    this.transaction(() => {
+      verify();
+      for (const id of ids) {
+        const row = this.getInsightById(id);
+        if (row) this.excludeSessionCopy(row.content);
+        this.deleteInsight(id);
+      }
+      this.deleteChunksForFile('sessions/chat_history.json');
+      this.db.exec('DELETE FROM embedding_cache WHERE content_hash NOT IN (SELECT content_hash FROM chunks)');
+    });
+  }
+
+  private deleteInsight(id: number): void {
+    this.db.query('DELETE FROM knowledge_graph_edges WHERE source_id=? OR target_id=?').run(id, id);
+    this.db.query('DELETE FROM financial_insights_fts WHERE insight_id=?').run(id);
+    this.db.query('DELETE FROM financial_insights WHERE id=?').run(id);
+  }
+
+  reconcileWatchlist(expected: Map<string, string>): void {
+    this.transaction(() => {
+      const rows = this.db.query<FinancialInsightRecord>(
+        "SELECT * FROM financial_insights WHERE source='watchlist' AND namespace IS NULL",
+      ).all();
+      for (const row of rows) {
+        if (row.content === expected.get(row.ticker.toUpperCase())) continue;
+        this.deleteInsight(row.id);
+      }
+    });
   }
 
   // ── Knowledge Graph ─────────────────────────────────────────────────────────
@@ -599,7 +693,10 @@ export class MemoryDatabase {
     model?: string;
     source?: string;
   }): { id: number; inserted: boolean } {
-    const existing = this.getChunkByHash(params.chunk.contentHash);
+    const existing = this.db.query<ChunkRow>(
+      'SELECT * FROM chunks WHERE content_hash=? AND file_path=? AND start_line=? AND end_line=? AND source=?',
+    ).get(params.chunk.contentHash, params.chunk.filePath, params.chunk.startLine, params.chunk.endLine,
+      params.source ?? params.chunk.source ?? 'memory');
     const embeddingBlob = params.embedding ? toBlob(params.embedding) : null;
     const source = params.source ?? params.chunk.source ?? 'memory';
     const tickers = extractTickers(params.chunk.content).join(',') || null;
@@ -668,9 +765,7 @@ export class MemoryDatabase {
         tickers,
       );
 
-    const inserted = this.db.query<{ id: number }>('SELECT id FROM chunks WHERE content_hash = ?').get(
-      params.chunk.contentHash,
-    );
+    const inserted = this.db.query<{ id: number }>('SELECT last_insert_rowid() AS id').get();
     if (!inserted) {
       throw new Error('Failed to resolve inserted chunk id.');
     }
@@ -699,9 +794,9 @@ export class MemoryDatabase {
   /** Deletes the file's chunks, except those whose content_hash is in `keepHashes`. */
   deleteChunksForFile(filePath: string, keepHashes: Set<string> = new Set()): number {
     const rows = this.db
-      .query<{ id: number; content_hash: string }>('SELECT id, content_hash FROM chunks WHERE file_path = ?')
+      .query<{ id: number; content_hash: string; start_line: number; end_line: number }>('SELECT id, content_hash, start_line, end_line FROM chunks WHERE file_path = ?')
       .all(filePath)
-      .filter((row) => !keepHashes.has(row.content_hash));
+      .filter((row) => !keepHashes.has(`${row.start_line}:${row.end_line}:${row.content_hash}`));
     for (const row of rows) {
       this.db.query('DELETE FROM chunks_fts WHERE chunk_id = ?').run(row.id);
       if (this.vecEnabled && this.vecTableDim > 0) {

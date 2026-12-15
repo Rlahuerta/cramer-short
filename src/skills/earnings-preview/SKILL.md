@@ -10,6 +10,13 @@ description: >
 
 # Earnings Preview Skill
 
+## Evidence checks
+
+Freeze the consensus cutoff before the release. Match adjusted EPS to adjusted guidance and GAAP to GAAP. Check the prior release’s reconciliation and outlook. Contrast a headline beat with weaker guidance and exclude subsequent disclosures.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Full pre-earnings research checklist producing a structured briefing report.
 
 ## Workflow

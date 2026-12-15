@@ -1,3 +1,4 @@
+import { createSearchPolicy } from '../tools/search/policy.js';
 import { Scratchpad } from './scratchpad.js';
 import { TokenCounter } from './token-counter.js';
 
@@ -10,6 +11,8 @@ export interface ForecastLabGuard {
  */
 export interface RunContext {
   readonly query: string;
+  readonly markets?: Array<{ question: string; probability: number; endDate?: string | null }>;
+  readonly searchPolicy?: ReturnType<typeof createSearchPolicy>;
   /** True when the run continues a conversation, so `query` may refer to earlier turns. */
   readonly followUp: boolean;
   readonly scratchpad: Scratchpad;
@@ -26,6 +29,8 @@ export interface RunContext {
 export function createRunContext(query: string, followUp = false): RunContext {
   return {
     query,
+    markets: [],
+    searchPolicy: createSearchPolicy(query),
     followUp,
     scratchpad: new Scratchpad(query),
     tokenCounter: new TokenCounter(),

@@ -56,9 +56,9 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('seedWatchlistEntries', () => {
-  it('does nothing for an empty entries array', async () => {
+  it('opens storage to reconcile an empty watchlist', async () => {
     await seedWatchlistEntries([], mockManagerGet);
-    expect(mockManagerGet).not.toHaveBeenCalled();
+    expect(mockManagerGet).toHaveBeenCalledTimes(1);
     expect(mockStoreInsight).not.toHaveBeenCalled();
   });
 
@@ -141,115 +141,51 @@ describe('autoStoreFromRun — guard conditions', () => {
 // ---------------------------------------------------------------------------
 
 describe('autoStoreFromRun — storage', () => {
-  it('stores an insight for a new ticker', async () => {
-    await autoStoreFromRun(
-      'What is the revenue of AAPL?',
-      'Apple had $394B revenue.',
-      [{ tool: 'get_financials', args: { ticker: 'AAPL' }, result: 'revenue: $394B EPS: $6.12' }],
-      mockManagerGet,
-    );
-    expect(mockManagerGet).toHaveBeenCalledTimes(1);
+  const evidence = (ticker: string) => ({
+    tool: 'get_market_data', args: {}, result: JSON.stringify({ data: {
+      ['quote_' + ticker]: { price: 178 },
+      _observations: [{ ticker, key: 'quote_' + ticker, provider: 'fmp', observedAt: FIXED_TEST_NOW_MS }],
+    } }),
+  });
+
+  it('requires structured ticker-specific success and never copies answer or query text', async () => {
+    await autoStoreFromRun('AAPL MSFT private', 'private answer', [evidence('AAPL')], mockManagerGet);
     expect(mockStoreInsight).toHaveBeenCalledTimes(1);
-    const call = mockStoreInsight.mock.calls[0]![0] as {
-      ticker: string; source: string; tags: string[];
-    };
-    expect(call.ticker).toBe('AAPL');
-    expect(call.source).toBe('auto-run');
-    expect(call.tags).toContain('source:auto-run');
-    expect(call.tags).toContain('ticker:AAPL');
+    expect(mockStoreInsight.mock.calls[0]![0]).toMatchObject({
+      ticker: 'AAPL', routing: 'fmp-ok', source: 'auto-run', tags: expect.arrayContaining(['routing:fmp-ok']),
+    });
+    expect(JSON.stringify(mockStoreInsight.mock.calls)).not.toContain('private');
   });
 
-  it('includes routing tag when routing can be inferred from tool results', async () => {
-    await autoStoreFromRun(
-      'AAPL stock analysis',
-      'Apple stock is up.',
-      [{ tool: 'get_financials', args: { ticker: 'AAPL' }, result: 'AAPL price: $178, P/E ratio 28' }],
-      mockManagerGet,
-    );
-    const call = mockStoreInsight.mock.calls[0]![0] as { tags: string[]; routing: string };
-    expect(call.tags.some((t: string) => t.startsWith('routing:'))).toBe(true);
-    expect(call.routing).toBe('fmp-ok');
-  });
-
-  it('includes routing:fmp-premium when result mentions premium', async () => {
-    await autoStoreFromRun(
-      'TSLA fundamental data',
-      'Premium required.',
-      [{ tool: 'get_financials', args: { ticker: 'TSLA' }, result: 'TSLA — subscription required for this data' }],
-      mockManagerGet,
-    );
-    const call = mockStoreInsight.mock.calls[0]![0] as { routing: string };
-    expect(call.routing).toBe('fmp-premium');
-  });
-
-  it('includes routing:web-fallback for web_search results', async () => {
-    await autoStoreFromRun(
-      'META revenue latest',
-      'Meta had $117B revenue.',
-      [{ tool: 'web_search', args: {}, result: 'META revenue $117B earnings growth' }],
-      mockManagerGet,
-    );
-    const call = mockStoreInsight.mock.calls[0]![0] as { routing: string };
-    expect(call.routing).toBe('web-fallback');
-  });
-
-  it('skips tickers that already have a recent record', async () => {
-    const recentTime = FIXED_TEST_NOW_MS - 60 * 60 * 1000;
-    mockRecallByTicker.mockImplementation(() => [{ updatedAt: recentTime }]);
-    await autoStoreFromRun(
-      'AAPL price check',
-      'AAPL is $178.',
-      [{ tool: 'get_market_data', args: {}, result: 'AAPL price $178 EPS 6.1' }],
-      mockManagerGet,
-    );
+  it('ignores web results, price errors and premium mentions', async () => {
+    await autoStoreFromRun('AAPL price', 'AAPL revenue', [
+      { tool: 'get_market_data', args: { ticker: 'AAPL' }, result: 'Error: price unavailable' },
+      { tool: 'get_financials', args: {}, result: 'AAPL premium' },
+      { tool: 'web_search', args: {}, result: 'AAPL price $123' },
+    ], mockManagerGet);
     expect(mockStoreInsight).not.toHaveBeenCalled();
   });
 
-  it('stores when existing record is older than 24 hours', async () => {
-    const oldTime = FIXED_TEST_NOW_MS - 25 * 60 * 60 * 1000;
-    mockRecallByTicker.mockImplementation(() => [{ updatedAt: oldTime }]);
-    await autoStoreFromRun(
-      'AAPL deep dive',
-      'AAPL analysis complete.',
-      [{ tool: 'get_financials', args: {}, result: 'AAPL revenue $394B P/E 28' }],
-      mockManagerGet,
-    );
+  it('allows unrelated recent notes and failed saves, deduplicates equivalent observations', async () => {
+    mockRecallByTicker.mockImplementation(() => [{ source: 'watchlist', updatedAt: FIXED_TEST_NOW_MS }]);
+    await autoStoreFromRun('AAPL', '', [evidence('AAPL'),
+      { tool: 'store_financial_insight', args: { ticker: 'AAPL' }, result: 'Error: failed' },
+    ], mockManagerGet);
     expect(mockStoreInsight).toHaveBeenCalledTimes(1);
+    const saved = mockStoreInsight.mock.calls[0]![0] as object;
+    mockRecallByTicker.mockImplementation(() => [{ ...saved, updatedAt: FIXED_TEST_NOW_MS }]);
+    await autoStoreFromRun('AAPL', '', [evidence('AAPL')], mockManagerGet);
+    expect(mockStoreInsight).toHaveBeenCalledTimes(1);
+    mockRecallByTicker.mockImplementation(() => [{ ...saved, updatedAt: FIXED_TEST_NOW_MS - 25 * 3600000 }]);
+    await autoStoreFromRun('AAPL', '', [evidence('AAPL')], mockManagerGet);
+    expect(mockStoreInsight).toHaveBeenCalledTimes(2);
   });
 
-  it('processes multiple tickers from a query, up to 6', async () => {
-    await autoStoreFromRun(
-      'Compare AAPL MSFT GOOG AMZN META NVDA TSLA performance',
-      'All up this quarter.',
-      [{ tool: 'get_financials', args: {}, result: 'revenue earnings P/E' }],
-      mockManagerGet,
-    );
-    expect(mockStoreInsight.mock.calls.length).toBeLessThanOrEqual(6);
-    expect(mockStoreInsight.mock.calls.length).toBeGreaterThan(0);
-  });
-
-  it('does not throw when manager factory rejects', async () => {
-    const failGet = mock(async () => { throw new Error('DB error'); }) as () => Promise<never>;
-    await expect(
-      autoStoreFromRun(
-        'AAPL data',
-        'Answer.',
-        [{ tool: 'get_financials', args: {}, result: 'AAPL price $178 earnings $6' }],
-        failGet,
-      ),
-    ).resolves.toBeUndefined();
-  });
-
-  it('truncates long answers to 200 characters in the stored content', async () => {
-    const longAnswer = 'x'.repeat(300);
-    await autoStoreFromRun(
-      'AAPL analysis',
-      longAnswer,
-      [{ tool: 'get_financials', args: {}, result: 'AAPL revenue $394B P/E 28' }],
-      mockManagerGet,
-    );
-    const call = mockStoreInsight.mock.calls[0]![0] as { content: string };
-    expect(call.content).toContain('…');
-    expect(call.content.length).toBeLessThan(600);
+  it('bounds large batches and handles unavailable storage', async () => {
+    const query = 'AAPL MSFT GOOG AMZN META NVDA TSLA';
+    const calls = query.split(' ').map(evidence);
+    await autoStoreFromRun(query, '', calls, mockManagerGet);
+    expect(mockStoreInsight).toHaveBeenCalledTimes(6);
+    await expect(autoStoreFromRun(query, '', calls, async () => { throw Error('DB error'); })).resolves.toBeUndefined();
   });
 });

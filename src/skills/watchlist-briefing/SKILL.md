@@ -9,6 +9,13 @@ description: >
 
 # Watchlist Briefing Skill
 
+## Evidence checks
+
+With no holdings supplied, return a no-data result for scheduled jobs and ask for tickers in interactive use. Never use the example positions. Compare with the last eligible snapshot only if available. Deduplicate issuer news, verify unusual moves with investor relations and distinguish broad market effects.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Quick portfolio health-check for all tickers in the user's watchlist.
 
 The agent will receive the watchlist context as part of the query in this format:

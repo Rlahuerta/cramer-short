@@ -68,7 +68,8 @@ export async function injectMemoryContext(
       const key = snippet.toLowerCase();
       if (seen.has(key)) return;
       seen.add(key);
-      lines.push(`[${label}] ${snippet}`);
+      const origin = r.observedAt ? ` (session ${r.observedAt})` : '';
+      lines.push(`[${label}] ${snippet}${origin}`);
     };
 
     // Pass 1: ticker-specific search

@@ -44,8 +44,22 @@ describe('full-analysis skill E2E', () => {
     });
   }
 
-  e2eIt('answers about MSFT with a weighted probability', () => {
+  e2eIt('supports the MSFT conclusion with data or explicitly withholds a rating', () => {
     expect(result.answer.toLowerCase()).toMatch(/msft|microsoft/);
-    expect(result.answer).toMatch(/\d+(?:\.\d+)?\s*%/);
+    const done = result.events.find(event => event.type === 'done');
+    if (!done || done.type !== 'done') throw new Error('Missing execution record');
+    const dcf = done.toolCalls.find(call => call.tool === 'dcf_valuation' && call.args.ticker === 'MSFT');
+    expect(dcf, 'the report must attempt a typed valuation').toBeDefined();
+    if (result.answer.includes('research is partial')) {
+      expect(result.answer).toContain('Evidence unavailable for');
+      expect(result.answer).toContain('A combined rating is withheld');
+      expect(result.answer).not.toMatch(/weighted bull probability|overall verdict/i);
+      if (!result.toolsCalled.includes('markov_distribution')) expect(result.answer).toContain('probability');
+      if (!result.toolsCalled.includes('read_filings')) expect(result.answer).toContain('filing');
+    } else {
+      expect(result.toolsCalled).toContain('markov_distribution');
+      expect(result.toolsCalled).toContain('read_filings');
+      expect(result.answer).toMatch(/\d+(?:\.\d+)?\s*%/);
+    }
   });
 });

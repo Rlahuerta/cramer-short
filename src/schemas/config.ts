@@ -7,7 +7,8 @@ export const ConfigSchema = z.object({
   model: z.string().optional(), // legacy
   memory: z.object({
     enabled: z.boolean().optional(),
-    embeddingProvider: z.enum(['openai', 'gemini', 'ollama', 'auto']).optional(),
+    indexSessions: z.boolean().optional(),
+    embeddingProvider: z.enum(['none', 'openai', 'gemini', 'ollama', 'auto']).optional(),
     embeddingModel: z.string().optional(),
     maxSessionContextTokens: z.number().optional(),
   }).passthrough().optional(),

@@ -2,9 +2,9 @@ import { watch, type FSWatcher } from 'node:fs';
 import { dirname } from 'node:path';
 import type { MemoryDatabase, StoredChunk } from './database.js';
 import { chunkMemoryText } from './chunker.js';
-import { parseSessionTranscripts } from './session-files.js';
+import { hashContent, parseSessionTranscripts } from './session-files.js';
 import type { MemoryEmbeddingClient, MemorySyncStats } from './types.js';
-import { MemoryStore } from './store.js';
+import { eligibleNote, MemoryStore } from './store.js';
 
 const SESSION_FILE_PATH = 'sessions/chat_history.json';
 
@@ -12,6 +12,18 @@ const SESSION_FILE_PATH = 'sessions/chat_history.json';
 type KnownChunks = { cached: Set<string>; stored: Map<string, StoredChunk> };
 
 export class MemoryIndexer {
+  private sessionRefs = new Map<string, { start: number; end: number; version: string; observedAt: string }>();
+  private sessionPaths = new Map<string, string>();
+
+  sessionReference(start: number, end: number) {
+    const path = this.sessionPaths.get(start + ':' + end);
+    return path && { path, observedAt: this.sessionRefs.get(path)?.observedAt };
+  }
+
+  resolveReference(path: string) {
+    return this.sessionRefs.get(path);
+  }
+
   private watcher: FSWatcher | null = null;
   private sessionWatcher: FSWatcher | null = null;
   private watchTimer: NodeJS.Timeout | null = null;
@@ -139,6 +151,7 @@ export class MemoryIndexer {
     for (const knownFile of indexedFilesBefore) {
       // Don't remove session file entries during memory file cleanup.
       if (knownFile === SESSION_FILE_PATH) {
+        if (!this.options.indexSessions) removedChunks += this.db.purgeSessions();
         continue;
       }
       if (!files.includes(knownFile)) {
@@ -156,7 +169,7 @@ export class MemoryIndexer {
     };
 
     for (const file of files) {
-      const text = await this.store.readMemoryFile(file);
+      const text = eligibleNote(file, await this.store.readMemoryFile(file));
       const chunks = chunkMemoryText({
         filePath: file,
         text,
@@ -173,7 +186,7 @@ export class MemoryIndexer {
       updatedChunks += result.updated;
 
       // Drop chunks whose content is no longer in the file (edits, deletions, truncation to empty).
-      removedChunks += this.db.deleteChunksForFile(file, new Set(chunks.map((chunk) => chunk.contentHash)));
+      removedChunks += this.db.deleteChunksForFile(file, new Set(chunks.map((chunk) => `${chunk.startLine}:${chunk.endLine}:${chunk.contentHash}`)));
     }
 
     // Sync session transcripts if enabled.
@@ -200,20 +213,36 @@ export class MemoryIndexer {
     known: KnownChunks,
   ): Promise<{ indexed: number; updated: number; removed: number }> {
     const chatHistoryPath = this.store.getChatHistoryPath();
-    const entries = await parseSessionTranscripts(chatHistoryPath);
+    const entries = this.db.eligibleSessions(await parseSessionTranscripts(chatHistoryPath));
 
+    const version = hashContent(JSON.stringify(entries));
+    this.sessionRefs.clear();
+    this.sessionPaths.clear();
     if (entries.length === 0) {
-      const removed = this.db.deleteChunksForFile(SESSION_FILE_PATH);
+      const removed = this.db.purgeSessions();
       return { indexed: 0, updated: 0, removed };
     }
 
-    // Combine all session entries into a single text and chunk it.
-    const combinedText = entries.map((e) => e.content).join('\n\n');
-    const chunks = chunkMemoryText({
-      filePath: SESSION_FILE_PATH,
-      text: combinedText,
-      chunkTokens: this.options.chunkTokens,
-      overlapTokens: this.options.overlapTokens,
+    // Keep each occurrence tied to one conversation turn and its original date.
+    let offset = 0;
+    const chunks = entries.flatMap(entry => {
+      const turn = chunkMemoryText({
+        filePath: SESSION_FILE_PATH,
+        text: entry.content,
+        chunkTokens: this.options.chunkTokens,
+        overlapTokens: this.options.overlapTokens,
+      });
+      for (const chunk of turn) {
+        chunk.startLine += offset;
+        chunk.endLine += offset;
+        const { startLine: start, endLine: end } = chunk;
+        const range = start + ':' + end;
+        const ref = 'session:' + hashContent(version + ':' + entry.id + ':' + range);
+        this.sessionRefs.set(ref, { start, end, version, observedAt: entry.timestamp });
+        this.sessionPaths.set(range, ref);
+      }
+      offset += entry.content.split('\n').length + 1;
+      return turn;
     });
 
     // Yield after the CPU-bound chunking operation so TUI keystrokes can render
@@ -233,7 +262,7 @@ export class MemoryIndexer {
     const result = await this.embedAndUpsertChunks(chunks, 'sessions', known);
 
     // Drop chunks of turns that are no longer in the chat history.
-    removed += this.db.deleteChunksForFile(SESSION_FILE_PATH, new Set(chunks.map((chunk) => chunk.contentHash)));
+    removed += this.db.deleteChunksForFile(SESSION_FILE_PATH, new Set(chunks.map((chunk) => `${chunk.startLine}:${chunk.endLine}:${chunk.contentHash}`)));
 
     return { indexed: result.indexed, updated: result.updated, removed };
   }

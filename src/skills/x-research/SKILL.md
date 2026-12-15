@@ -10,6 +10,13 @@ description: >
 
 # X Research Skill
 
+## Evidence checks
+
+Use `x_search` when available. Report more_pages and output_truncated separately, deduplicate post IDs and trace repetitions to the first-hand post. Verify important statements against the issuer. Without X access label evidence web-only and omit X sentiment estimates.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Agentic research over X/Twitter using the `x_search` tool. Decompose the
 research question into targeted searches, iterate to refine signal, and
 synthesize into a sourced sentiment briefing.

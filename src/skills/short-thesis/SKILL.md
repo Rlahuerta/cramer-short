@@ -9,6 +9,13 @@ description: >
 
 # Short Thesis Skill
 
+## Evidence checks
+
+Use `read_filings` for dated risk evidence. Check each maturity claim against later 8-K refinancing amendments available at cutoff. Give the strongest contrary observation and a falsifier. If authorized, save only dated, verified findings via `store_financial_insight` under `short-thesis`.
+Use `web_search` only for an unresolved public fact or an explicit request.
+If unavailable, identify the gap and rely on dated, verified evidence.
+
+
 Systematic bear-case research. Designed for critical analysis — not a
 recommendation to short sell. Always acknowledge risks to the thesis.
 

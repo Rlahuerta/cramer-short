@@ -19,58 +19,6 @@ import { discoverSkills, clearSkillCache } from './registry.js';
 import { loadSkillFromPath } from './loader.js';
 import type { Skill } from './types.js';
 
-/**
- * Stable list of potential tool names derived from src/tools/registry.ts.
- * Hardcoded to avoid Bun mock.module() pollution from other test files
- * (e.g., prompts.test.ts, agent-response.test.ts) which mock '../tools/registry.js'.
- * When those mocks are active, getToolRegistry() returns incorrect/empty results.
- *
- * Keep this in sync with 'name' fields in getToolRegistry() in src/tools/registry.ts.
- */
-const STABLE_TOOL_NAMES = new Set([
-  // Always-available tools (no env gating)
-  'sequential_thinking',
-  'get_financials',
-  'get_market_data',
-  'get_robinhood_quote',
-  'get_robinhood_fundamentals',
-  'read_filings',
-  'stock_screener',
-  'portfolio_risk',
-  'wacc_inputs',
-  'dcf_valuation',
-  'rim_valuation',
-  'reverse_dcf',
-  'polymarket_search',
-  'polymarket_forecast',
-  'forecast_arbitrator',
-  'price_distribution_chart',
-  'markov_distribution',
-  'bitmex_market',
-  'social_sentiment',
-  'trump_pressure_index',
-  'geopolitics_search',
-  'get_fixed_income',
-  'get_options_chain',
-  'get_earnings_transcript',
-  'get_onchain_crypto',
-  'web_fetch',
-  'browser',
-  'read_file',
-  'write_file',
-  'edit_file',
-  'heartbeat',
-  'memory_search',
-  'memory_get',
-  'memory_update',
-  'recall_financial_context',
-  'store_financial_insight',
-  // Env-gated tools (may appear in SKILL.md even if not always active)
-  'web_search',
-  'x_search',
-  'skill',
-]);
-
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // ─── Ground-truth surfaces ──────────────────────────────────────────────────
@@ -90,14 +38,29 @@ function getRuntimeSkillNames(): string[] {
   return skills.map((s) => s.name);
 }
 
-/**
- * Build the full set of tool names that *could* be available at runtime.
- * Uses hardcoded STABLE_TOOL_NAMES to avoid mock.module pollution from other tests.
- */
 function getRuntimeToolNames(): Set<string> {
-  // Return the hardcoded stable set — no runtime inspection needed.
-  // This avoids Bun mock.module() pollution from agent test files.
-  return STABLE_TOOL_NAMES;
+  const script = `
+    import { getToolRegistry } from './src/tools/registry.ts';
+    const keys = ${JSON.stringify(ENV_KEYS_FOR_OPTIONAL_TOOLS)};
+    const names = (enabled, options = {}) => {
+      for (const key of keys) delete process.env[key];
+      for (const key of enabled) process.env[key] = 'test';
+      return getToolRegistry('test', options).map(t => t.name);
+    };
+    console.log(JSON.stringify([
+      names([]), ...keys.map(k => names([k])), names(keys),
+      names(keys, {memoryEnabled: false, excludeTools: ['browser']})
+    ]));
+  `;
+  const child = Bun.spawnSync([process.execPath, '--no-env-file', '-e', script]);
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+  const [none, exa, perplexity, tavily, x, all, restricted] = JSON.parse(child.stdout.toString().trim().split('\n').at(-1)!);
+  expect(none).not.toContain('web_search');
+  for (const provider of [exa, perplexity, tavily]) expect(provider).toContain('web_search');
+  expect(x).toContain('x_search');
+  expect(restricted).not.toContain('browser');
+  expect(restricted).not.toContain('memory_search');
+  return new Set(all);
 }
 
 /** Load all builtin skills fully (with instructions). */
@@ -110,11 +73,7 @@ function loadAllBuiltinSkills(): Skill[] {
     const skillPath = join(__dirname, entry.name, 'SKILL.md');
     if (!existsSync(skillPath)) continue;
 
-    try {
-      skills.push(loadSkillFromPath(skillPath, 'builtin'));
-    } catch {
-      // Skip skills that fail to load; discovery tests will catch regressions.
-    }
+    skills.push(loadSkillFromPath(skillPath, 'builtin'));
   }
 
   return skills;
@@ -196,7 +155,7 @@ describe('Skills contract: SKILL.md vs runtime', () => {
     toolNames = getRuntimeToolNames();
     skillNames = getRuntimeSkillNames();
     skills = loadAllBuiltinSkills();
-  });
+  }, 90000);
 
   // ── 1. Skill discoverability ────────────────────────────────────────────
 
@@ -208,6 +167,7 @@ describe('Skills contract: SKILL.md vs runtime', () => {
 
   it('all known runtime skill names are accounted for', () => {
     const knownNames = [
+      'forecast-lab',
       'dcf-valuation',
       'probability_assessment',
       'portfolio_risk',
@@ -384,4 +344,31 @@ describe('Skills contract: SKILL.md vs runtime', () => {
       'geopolitics-osint should store findings using the content field',
     ).toBe(true);
   });
+});
+
+describe('workflow evidence and fallback instructions', () => {
+  for (const [dir, expected] of [
+    ['dcf', 'historical window'],
+    ['earnings-calendar', 'exchange time zone'],
+    ['earnings-preview', 'consensus cutoff'],
+    ['forecast-lab', 'selection data'],
+    ['full-analysis', 'partial report'],
+    ['geopolitics-osint', 'syndicated'],
+    ['peer-comparison', 'negative earnings'],
+    ['portfolio-risk', 'equal-weight'],
+    ['position-sizing', 'tightest'],
+    ['probability-assessment', 'first touch'],
+    ['sector-overview', 'breadth denominator'],
+    ['short-thesis', 'falsifier'],
+    ['swing-trade-setup', 'failed breakout'],
+    ['trump-pressure', 'signed action'],
+    ['watchlist-briefing', 'no holdings'],
+    ['x-research', 'more_pages'],
+  ] as const) {
+    it(dir + ' includes its required decision rule', () => {
+      const skill = loadSkillFromPath(join(__dirname, dir, 'SKILL.md'), 'builtin');
+      expect(skill.instructions).toContain(expected);
+      expect(skill.instructions).toContain('web_search');
+    });
+  }
 });
