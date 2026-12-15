@@ -29,9 +29,9 @@ function stripOkToken(text: string): string {
  * Check if the text is essentially just the HEARTBEAT_OK token
  * (possibly with bold wrappers and punctuation).
  */
-function isJustOkToken(text: string): boolean {
-  const stripped = text.trim();
-  return /^(?:\*\*)?HEARTBEAT_OK(?:\*\*)?[.!]?\s*$/.test(stripped);
+export function isJustOkToken(text: string): boolean {
+  const stripped = text.trim().replace(/\n\n---\n\*\*Sources\*\*(?:\n\d+\. https?:\/\/\S+)+$/, '');
+  return /^(?:\*\*)?HEARTBEAT_OK(?:\*\*)?[.!]?\s*$/i.test(stripped);
 }
 
 /**

@@ -27,6 +27,8 @@ export class SessionController {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSnapshot: { snapshot: SessionFile; llmMessages: SessionLlmMessage[] } | null = null;
   private priorSummary: string | undefined;
+  private writes = Promise.resolve();
+  private summaryGeneration = 0;
   private lastSavedMessageCount = 0;
 
   constructor(
@@ -43,6 +45,8 @@ export class SessionController {
    * Replaces any previous current session.
    */
   async startSession(firstQuery: string): Promise<void> {
+    await this.flush();
+    this.summaryGeneration++;
     const session = await createSession(firstQuery, this.baseDir);
     this.currentSessionId = session.id;
     this.currentSession = session;
@@ -76,12 +80,11 @@ export class SessionController {
       priorSummary: this.priorSummary,
     };
 
-    this.saveTimer = setTimeout(() => void this.doSave(snapshot, llmMessages), 250);
+    this.saveTimer = setTimeout(() => void this.flush().catch(error => console.warn('Session save failed', error)), 250);
     this.pendingSnapshot = { snapshot, llmMessages };
   }
 
   private async doSave(snapshot: SessionFile, llmMessages: SessionLlmMessage[]): Promise<void> {
-    this.pendingSnapshot = null;
     // Trigger compaction when the session first exceeds DEFAULT_HISTORY_LIMIT and
     // each time it crosses another multiple (20, 30, …).
     // blockOf: which "compaction block" a count belongs to (-1 = never triggered).
@@ -96,9 +99,7 @@ export class SessionController {
     }
 
     this.lastSavedMessageCount = llmMessages.length;
-    await saveSession({ ...snapshot, priorSummary: this.priorSummary }, this.baseDir);
-    // Keep currentSession in sync so future snapshots inherit the latest metadata.
-    this.currentSession = { ...snapshot, priorSummary: this.priorSummary };
+    await saveSession(snapshot, this.baseDir);
   }
 
   private async generatePriorSummary(messages: SessionLlmMessage[]): Promise<void> {
@@ -106,7 +107,9 @@ export class SessionController {
     // Summarise everything beyond the most recent DEFAULT_HISTORY_LIMIT exchanges.
     const olderMessages = messages.slice(0, -DEFAULT_HISTORY_LIMIT);
     try {
-      this.priorSummary = await this.summarizer(olderMessages);
+      const generation = ++this.summaryGeneration;
+      const summary = await this.summarizer(olderMessages);
+      if (generation === this.summaryGeneration) this.priorSummary = summary;
     } catch {
       // Non-fatal — session saves proceed without a priorSummary.
     }
@@ -118,21 +121,25 @@ export class SessionController {
    * the last exchange is saved even when the user exits within the 250ms window.
    */
   async flush(): Promise<void> {
-    if (!this.pendingSnapshot) return;
+    if (!this.pendingSnapshot) return this.writes;
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
     const { snapshot, llmMessages } = this.pendingSnapshot;
     this.pendingSnapshot = null;
-    await this.doSave(snapshot, llmMessages);
+    const save = () => this.doSave(snapshot, llmMessages);
+    this.writes = this.writes.then(save, save);
+    await this.writes;
   }
 
   /**
    * Adopts a loaded session as the current session (for resuming).
    * Future auto-saves will append to this session.
    */
-  startSessionFromLoaded(session: SessionFile): void {
+  async startSessionFromLoaded(session: SessionFile): Promise<void> {
+    await this.flush();
+    this.summaryGeneration++;
     this.currentSessionId = session.id;
     this.currentSession = session;
     this.priorSummary = session.priorSummary;

@@ -170,7 +170,7 @@ describe('runReplayLabelBatch', () => {
       labeledAt: FIXED_LABELED_AT,
       loadHistory: async (request) => {
         requests.push(request);
-        return BTC_READY_HISTORY;
+        return { points: [...BTC_READY_HISTORY.points, { at: '2024-01-07T00:00:00.000Z', price: 52000 }] };
       },
     });
 
@@ -329,6 +329,7 @@ describe('runReplayLabelBatchFromFile', () => {
 
     const report = JSON.parse(readFileSync(reportPath, 'utf-8'));
     expect(report).toEqual({
+      datasetHash: expect.stringMatching(/^[a-f0-9]{64}$/),
       formatVersion: 'replay-label-batch-report.v1',
       inputPath,
       outputPath,

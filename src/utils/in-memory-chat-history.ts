@@ -210,6 +210,13 @@ Select which previous messages are relevant to understanding or answering the cu
       .join('\n\n');
   }
 
+  trimToRecentTurns(): void {
+    if (this.messages.length <= this.maxTurns) return;
+    this.messages.splice(0, this.messages.length - this.maxTurns);
+    this.messages.forEach((message, index) => { message.id = index; });
+    this.relevantMessagesByQuery.clear();
+  }
+
   /**
    * Returns all messages
    */

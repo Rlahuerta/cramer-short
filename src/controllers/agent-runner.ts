@@ -245,7 +245,7 @@ export class AgentRunnerController {
 
       // Auto-persist financial context when the LLM didn't call
       // store_financial_insight itself. Fire-and-forget — never block the UI.
-      if (doneEvent && !doneEvent.error) {
+      if (doneEvent && !doneEvent.error && this.agentConfig.memoryEnabled !== false) {
         void this.autoStoreFromRun(query, doneEvent.answer, doneEvent.toolCalls);
       }
 
@@ -255,7 +255,7 @@ export class AgentRunnerController {
       return undefined;
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') {
-        // cancelExecution() already called markLastProcessing('interrupted')
+        if (!this.queryWasCancelled) this.cancelExecution();
         return undefined;
       }
       const message = error instanceof Error ? error.message : String(error);

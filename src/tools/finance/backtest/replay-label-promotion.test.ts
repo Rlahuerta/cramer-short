@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -90,13 +90,39 @@ function writePromotionInputs(dir: string): {
   const stagedBenchmarkReportPath = toReplayLabelBenchmarkReportPath(stagedLabeledPath);
 
   writeFileSync(stagedLabeledPath, `${JSON.stringify(makeLabeledBundle())}\n`, 'utf-8');
-  writeFileSync(stagedLabelReportPath, `${JSON.stringify({ formatVersion: 'replay-label-batch-report.v1' }, null, 2)}\n`, 'utf-8');
-  writeFileSync(stagedBenchmarkReportPath, `${JSON.stringify({ formatVersion: 'replay-label-benchmark-report.v1' }, null, 2)}\n`, 'utf-8');
+  const datasetHash = createHash('sha256').update(readFileSync(stagedLabeledPath)).digest('hex');
+  writeFileSync(stagedLabelReportPath, JSON.stringify({
+    formatVersion: 'replay-label-batch-report.v1', datasetHash,
+    summary: { total: 1, alreadyLabeled: 1, newlyLabeled: 0 },
+  }));
+  writeFileSync(stagedBenchmarkReportPath, JSON.stringify({
+    formatVersion: 'replay-label-benchmark-report.v1', datasetHash,
+    benchmark: { totalBundleCount: 1, shortHorizonLabeledBundleCount: 1 },
+  }));
 
   return { stagedLabeledPath, stagedLabelReportPath, stagedBenchmarkReportPath };
 }
 
 describe('replay label promotion', () => {
+  for (const problem of ['bad JSON', 'stale dataset', 'wrong counts', 'unwritable receipt']) {
+    it(`preserves the previous promotion on ${problem}`, () => {
+      const dir = makeScratchDir();
+      const inputs = writePromotionInputs(dir);
+      const promotedLabeledPath = join(dir, 'previous');
+      writeFileSync(promotedLabeledPath, 'original');
+      if (problem === 'bad JSON') writeFileSync(inputs.stagedLabelReportPath, '{');
+      if (problem === 'stale dataset') writeFileSync(inputs.stagedLabeledPath, JSON.stringify({ ...makeLabeledBundle(), ticker: 'ETH' }));
+      if (problem === 'wrong counts') {
+        const report = JSON.parse(readFileSync(inputs.stagedBenchmarkReportPath, 'utf8'));
+        report.benchmark.totalBundleCount = 2;
+        writeFileSync(inputs.stagedBenchmarkReportPath, JSON.stringify(report));
+      }
+      const receiptPath = problem === 'unwritable receipt' ? dir : undefined;
+      expect(() => promoteReplayLabelArtifacts({ ...inputs, promotedLabeledPath, receiptPath })).toThrow();
+      expect(readFileSync(promotedLabeledPath, 'utf8')).toBe('original');
+    });
+  }
+
   it('promotes staged artifacts into the labeled cache target and writes a receipt artifact', () => {
     const dir = makeScratchDir();
     const { stagedLabeledPath, stagedLabelReportPath, stagedBenchmarkReportPath } = writePromotionInputs(dir);

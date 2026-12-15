@@ -25,7 +25,7 @@ from research.models.jump_diffusion import polymarket_prob_to_hazard
 print(polymarket_prob_to_hazard(0.3, 30))
 `);
     expect(ts).toBeCloseTo(parseFloat(py), 12);
-  });
+  }, 30_000);
 
   test('p=0.85, days=14', async () => {
     const ts = polymarketProbToHazard(0.85, 14);
@@ -34,7 +34,7 @@ from research.models.jump_diffusion import polymarket_prob_to_hazard
 print(polymarket_prob_to_hazard(0.85, 14))
 `);
     expect(ts).toBeCloseTo(parseFloat(py), 12);
-  });
+  }, 30_000);
 });
 
 describeParity('TS/Python parity — JUMP_DEFAULTS', () => {
@@ -49,7 +49,7 @@ print(json.dumps({k: dict(v) for k, v in JUMP_DEFAULTS.items()}))
       expect(pyDefaults[cls].mean_log_jump).toBeCloseTo(JUMP_DEFAULTS[cls as 'etf'].meanLogJump, 14);
       expect(pyDefaults[cls].std_log_jump).toBeCloseTo(JUMP_DEFAULTS[cls as 'etf'].stdLogJump, 14);
     }
-  });
+  }, 30_000);
 });
 
 describeParity('TS/Python parity — jump_drift_compensator', () => {
@@ -68,7 +68,7 @@ events = [
 print(jump_drift_compensator(events))
 `);
     expect(ts).toBeCloseTo(parseFloat(py), 14);
-  });
+  }, 30_000);
 });
 
 describeParity('TS/Python parity — build_jump_event_spec', () => {
@@ -84,5 +84,5 @@ spec = build_jump_event_spec(
 print(spec.daily_intensity)
 `);
     expect(ts.dailyIntensity).toBeCloseTo(parseFloat(py), 7);
-  });
+  }, 30_000);
 });

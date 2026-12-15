@@ -7,11 +7,11 @@
  * Also covers: relative paths still sandboxed to cwd, escape attempts blocked.
  */
 import { FIXED_TEST_DATE, FIXED_TEST_NOW_MS, deterministicRandom, nextTestId } from '@/utils/test-determinism.js';
-import { afterEach, beforeEach, describe, expect, it, setSystemTime, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, it, setSystemTime, spyOn } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import * as os from 'node:os';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // Import the tool func directly (bypasses LangChain wrapper overhead).
@@ -26,7 +26,13 @@ afterEach(() => {
 });
 
 // Helpers
-const HOME = homedir();
+const HOME = mkdtempSync(join(tmpdir(), 'cramer-write-test-'));
+let homeSpy: ReturnType<typeof spyOn>;
+beforeEach(() => {
+  homeSpy = spyOn(os, 'homedir').mockReturnValue(HOME);
+});
+afterEach(() => homeSpy.mockRestore());
+afterAll(() => rmSync(HOME, { recursive: true, force: true }));
 const REPORTS_DIR = join(HOME, 'reports');
 // Unique per run: fixed names collide with concurrent `bun test` runs (~/reports is shared).
 const RUN_ID = randomUUID().slice(0, 8);
@@ -197,19 +203,17 @@ describe('write_file sandbox — narrowed homedir scope', () => {
 
 describe('write_file sandbox — @-prefixed home paths', () => {
   let tmpHome: string;
-  let homeSpy: ReturnType<typeof spyOn>;
   let cwdSpy: ReturnType<typeof spyOn>;
 
   beforeEach(() => {
     tmpHome = mkdtempSync(join(tmpdir(), 'cs-write-home-'));
     mkdirSync(join(tmpHome, 'repo'));
-    homeSpy = spyOn(os, 'homedir').mockReturnValue(tmpHome);
+    spyOn(os, 'homedir').mockReturnValue(tmpHome);
     cwdSpy = spyOn(process, 'cwd').mockReturnValue(join(tmpHome, 'repo'));
   });
 
   afterEach(() => {
     cwdSpy.mockRestore();
-    homeSpy.mockRestore();
     rmSync(tmpHome, { recursive: true, force: true });
   });
 

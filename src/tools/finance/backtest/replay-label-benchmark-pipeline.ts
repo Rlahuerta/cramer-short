@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DEFAULT_ARBITER_REPLAY_BUNDLES_PATH } from '../arbiter-replay.js';
 import type { ArbiterReplayEvaluator } from './arbiter-replay-runner.js';
@@ -36,6 +37,7 @@ export interface ReplayLabelBenchmarkHorizonCounts {
 }
 
 export interface ReplayLabelBenchmarkArtifact {
+  datasetHash?: string;
   formatVersion: 'replay-label-benchmark-report.v1';
   generatedAt: string;
   labeledOutputPath: string;
@@ -106,6 +108,7 @@ export function runReplayBenchmarkHandoffFromLabeledFile(params: {
     generatedAt: params.generatedAt,
   });
   const artifact: ReplayLabelBenchmarkArtifact = {
+    datasetHash: createHash('sha256').update(readFileSync(labeledOutputPath)).digest('hex'),
     formatVersion: 'replay-label-benchmark-report.v1',
     generatedAt: benchmark.generatedAt,
     labeledOutputPath,

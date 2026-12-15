@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { MS_PER_DAY } from '../../../utils/time.js';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   readArbiterReplayBundles,
@@ -39,6 +40,7 @@ export interface ReplayLabelBatchHistoryRequestAudit {
 }
 
 export interface ReplayLabelBatchReport {
+  datasetHash: string;
   formatVersion: 'replay-label-batch-report.v1';
   inputPath: string;
   outputPath: string;
@@ -112,12 +114,13 @@ function buildTickerHistoryRequests(bundles: ArbiterReplayBundle[]): ReplayTicke
   return requests;
 }
 
-function writeBundlesJsonl(bundles: ArbiterReplayBundle[], filePath: string): void {
+function writeBundlesJsonl(bundles: ArbiterReplayBundle[], filePath: string): string {
   mkdirSync(dirname(filePath), { recursive: true });
   const content = bundles.length > 0
     ? `${bundles.map((bundle) => JSON.stringify(bundle)).join('\n')}\n`
     : '';
   writeFileSync(filePath, content, 'utf-8');
+  return createHash('sha256').update(content).digest('hex');
 }
 
 function writeReplayLabelBatchReport(report: ReplayLabelBatchReport, filePath: string): void {
@@ -166,6 +169,7 @@ export async function runReplayLabelBatchFromFile(params: {
     { reportPath, inputPath, outputPath },
   );
 
+  if (!existsSync(inputPath)) throw new Error(`Missing replay input: ${inputPath}`);
   const bundles = readArbiterReplayBundles(inputPath);
   const historyRequestAudits = new Map<string, ReplayLabelBatchHistoryRequestAudit>();
   const result = await runReplayLabelBatch({
@@ -184,8 +188,9 @@ export async function runReplayLabelBatchFromFile(params: {
     },
     labeledAt: params.labeledAt,
   });
-  writeBundlesJsonl(result.bundles, outputPath);
+  const datasetHash = writeBundlesJsonl(result.bundles, outputPath);
   writeReplayLabelBatchReport({
+    datasetHash,
     formatVersion: 'replay-label-batch-report.v1',
     inputPath,
     outputPath,

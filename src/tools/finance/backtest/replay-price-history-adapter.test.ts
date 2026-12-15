@@ -194,6 +194,8 @@ describe('createReplayPriceHistoryProvider', () => {
 
     expect(result.summary.newlyLabeled).toBe(1);
     expect(result.bundles[0]!.labels?.forecast).toEqual({
+      settledAt: '2024-01-08T00:00:00.000Z',
+      settlementDelayMs: 0,
       realizedPrice: 53000,
       realizedReturn: (53000 - 50000) / 50000,
       actualBinary: 1,

@@ -271,6 +271,19 @@ describe('schedule command', () => {
     expect(readFileSync(outPath, 'utf8')).toContain('Agent answer');
   });
 
+  for (const invalid of [
+    { id: 'empty', query: '', description: 'job', outputFile: '.cramer-short/result' },
+    { id: 'lab', kind: 'forecast_lab', dryRun: 'false' },
+    { id: 'replay', kind: 'replay_label', loader: 1 },
+  ]) {
+    it(`rejects invalid ${invalid.id} fields before dispatch`, async () => {
+      writeSchedules([invalid as unknown as ScheduleJob]);
+      const { options, exitCodes } = makeOptions();
+      await runScheduleCommand(['list'], options);
+      expect(exitCodes).toEqual([1]);
+    });
+  }
+
   it('reports a friendly error when schedules.json is not a job array', async () => {
     mkdirSync(dirname(SCHEDULES_PATH), { recursive: true });
     writeFileSync(SCHEDULES_PATH, '{}\n', 'utf8');
@@ -642,6 +655,37 @@ describe('schedule command', () => {
     expect(text).toContain('loader: fixture');
   });
 
+  for (const field of ['inputPath', 'labelReportPath', 'benchmarkReportPath']) {
+    it(`protects replay ${field} from summary collisions`, async () => {
+      const file = join(TEST_ROOT, 'protected');
+      writeSchedules([{ id: 'job', kind: 'replay_label', [field]: file, outputFile: file }]);
+      writeFileSync(file, 'original');
+      const { options, exitCodes } = makeOptions({ runReplayLabelPipeline: async () => fakeReplayLabelResult(file) });
+      await runScheduleCommand(['run'], options);
+      expect(readFileSync(file, 'utf8')).toBe('original');
+      expect(exitCodes).toEqual([1]);
+    });
+  }
+
+  it('resolves the input before dispatch and preserves prior results on missing input', async () => {
+    const outputPath = join(TEST_ROOT, 'previous');
+    writeSchedules([{ id: 'job', kind: 'replay_label', inputPath: '~/.cramer-short/source', outputPath }]);
+    writeFileSync(outputPath, 'previous');
+    const { options, exitCodes } = makeOptions();
+    await runScheduleCommand(['run'], options);
+    expect(readFileSync(outputPath, 'utf8')).toBe('previous');
+    expect(exitCodes).toEqual([1]);
+    const file = join(TEST_HOME, '.cramer-short', 'source');
+    writeFileSync(file, '');
+    let actual: string | undefined;
+    options.runReplayLabelPipeline = async params => {
+      actual = params.inputPath;
+      return fakeReplayLabelResult(outputPath);
+    };
+    await runScheduleCommand(['run'], options);
+    expect(actual).toBe(file);
+  });
+
   it('runs replay_label jobs with derived report paths and optional summary output', async () => {
     writeSchedules([
       {
@@ -680,7 +724,7 @@ describe('schedule command', () => {
     expect(errors).toEqual([]);
     expect(calls).toEqual([
       expect.objectContaining({
-        inputPath: DEFAULT_ARBITER_REPLAY_CACHE_BUNDLES_PATH,
+        inputPath: resolve(TEST_CWD, DEFAULT_ARBITER_REPLAY_CACHE_BUNDLES_PATH),
         outputPath,
         labelReportPath: toReplayLabelBatchReportPath(outputPath),
         benchmarkReportPath: toReplayLabelBenchmarkReportPath(outputPath),
@@ -690,7 +734,7 @@ describe('schedule command', () => {
 
     const text = readFileSync(join(TEST_ROOT, 'reports', '2026-05-02-replay-label.txt'), 'utf8');
     expect(text).toContain('# Nightly replay labeling');
-    expect(text).toContain(`- Input: ${DEFAULT_ARBITER_REPLAY_CACHE_BUNDLES_PATH}`);
+    expect(text).toContain(`- Input: ${resolve(TEST_CWD, DEFAULT_ARBITER_REPLAY_CACHE_BUNDLES_PATH)}`);
     expect(text).toContain(`- Output: ${outputPath}`);
     expect(text).toContain(`- Label report: ${toReplayLabelBatchReportPath(outputPath)}`);
     expect(text).toContain(`- Benchmark report: ${toReplayLabelBenchmarkReportPath(outputPath)}`);

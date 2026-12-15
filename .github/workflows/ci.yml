@@ -10,6 +10,18 @@ permissions:
   contents: read
 
 jobs:
+  parity:
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-ci'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Create research environment
+        run: "$CONDA/bin/conda env create --prefix $HOME/miniconda3/envs/cramer-research --file environment-research.yml"
+      - name: Require TypeScript and Python parity
+        run: REQUIRE_PARITY=1 bun test src/tools/finance/*.parity.test.ts src/utils/finance/*.parity.test.ts
+
   checks:
     if: github.event.action != 'labeled' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest

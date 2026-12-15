@@ -11,7 +11,18 @@
  */
 import { describe, it, expect } from 'bun:test';
 import { AIMessage } from '@langchain/core/messages';
-import { normalizeForecastToolTickers } from './planning-tool-calls.js';
+import { normalizeForecastToolTickers, normalizeExplicitGoldCombinedToolCalls } from './planning-tool-calls.js';
+
+it('uses only explicitly requested leverage on model-initiated GOLD arbitrator calls', () => {
+  const query = 'Provide the Polymarket and Markov GOLD forecast for 48 hours. How should I adjust leverage?';
+  for (const suffix of ['', ' Assess 3x leverage.']) {
+    const response = aiMsg('forecast_arbitrator', { leverage: 2 });
+    normalizeExplicitGoldCombinedToolCalls(response, query + suffix, []);
+    const args = response.tool_calls![0].args;
+    if (suffix) expect(args.leverage).toBe(3);
+    else expect(args).not.toHaveProperty('leverage');
+  }
+});
 
 const BTC_ONLY_QUERY = 'BTC live 1-day briefing. BTC / BTC-USD only. No GOLD, ETH, SOL.';
 

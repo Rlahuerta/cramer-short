@@ -392,6 +392,8 @@ describe('replay label benchmark pipeline', () => {
       evaluator,
     });
 
+    const artifact = JSON.parse(readFileSync(benchmarkReportPath, 'utf8'));
+    expect(artifact.benchmark.settlementQuality).toMatchObject({ timed: 2, unknown: 0, maxDelayMs: 0 });
     const stagedJsonl = readFileSync(outputPath, 'utf-8');
     expect(readFileSync(labelReportPath, 'utf-8')).toContain('replay-label-batch-report.v1');
     expect(readFileSync(benchmarkReportPath, 'utf-8')).toContain('replay-label-benchmark-report.v1');

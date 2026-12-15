@@ -25,6 +25,26 @@ afterEach(async () => {
   await rm(tmpDir, { recursive: true, force: true });
 });
 
+it('drains old writes and ignores prior summaries after switching sessions', async () => {
+  let finish!: (summary: string) => void;
+  const ctrl = new SessionController(tmpDir, () => new Promise(resolve => { finish = resolve; }));
+  await ctrl.startSession('B');
+  const b = (await ctrl.loadSession(ctrl.sessionId!))!;
+  await ctrl.startSession('A');
+  const a = ctrl.sessionId!;
+  ctrl.autosave(makeHistory(12), makeChatHistory(12));
+  await ctrl.startSessionFromLoaded(b);
+  await ctrl.flush();
+  finish('only for A');
+  await Promise.resolve();
+  ctrl.autosave(makeHistory(1), makeChatHistory(1));
+  await ctrl.flush();
+  expect((await ctrl.loadSession(a))!.queryCount).toBe(12);
+  const saved = (await ctrl.loadSession(b.id))!;
+  expect(saved.queryCount).toBe(1);
+  expect(saved.priorSummary).toBeUndefined();
+});
+
 function makeHistory(count: number): HistoryItem[] {
   return Array.from({ length: count }, (_, i) => ({
     id: String(i),

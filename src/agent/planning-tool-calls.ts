@@ -1,6 +1,7 @@
 import type { AIMessage } from '@langchain/core/messages';
 import type { ForecastLabRoutingHint } from '../experiments/forecast-lab/query-router.js';
 import type { ToolCallRecord } from './scratchpad.js';
+import { inferLeverageFromQuery } from './query-router/forecast-arbitrator.js';
 import { resolveForecastToolTicker } from './query-router/forecast-ticker.js';
 import {
   buildForcedCryptoForecastMarkovArgs,
@@ -64,14 +65,11 @@ export function normalizeExplicitGoldCombinedToolCalls(
         return [{ ...toolCall, args: forcedArbitratorArgs }];
       }
       if (!forcedTicker) return [];
-      return [{
-        ...toolCall,
-        args: {
-          ...(toolCall.args as Record<string, unknown>),
-          ticker: forcedTicker,
-          horizon_days: forcedHorizon,
-        },
-      }];
+      const args: Record<string, unknown> = { ...toolCall.args, ticker: forcedTicker, horizon_days: forcedHorizon };
+      const leverage = inferLeverageFromQuery(query);
+      if (leverage === null) delete args.leverage;
+      else args.leverage = leverage;
+      return [{ ...toolCall, args }];
     }
 
     return [toolCall];

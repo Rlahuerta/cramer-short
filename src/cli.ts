@@ -391,7 +391,7 @@ export async function runCli() {
     // Auto-save: start a new session on the first query of each run.
     if (!sessionStarted) {
       sessionStarted = true;
-      void sessionController.startSession(query);
+      await sessionController.startSession(query);
     }
 
     try {
@@ -629,6 +629,7 @@ export async function runCli() {
       const selector = createSessionSelector(sessionsList, async (id) => {
         sessionsVisible = false;
         if (id) {
+          await sessionController.flush();
           const loaded = await sessionController.loadSession(id);
           if (loaded) {
             // Flush any current exchange to scrollback before overwriting history.
@@ -651,7 +652,7 @@ export async function runCli() {
             resumedSessionName = loaded.name;
             sessionStarted = true;
             // Adopt the loaded session as current so auto-saves append to it.
-            void sessionController.startSessionFromLoaded(loaded);
+            await sessionController.startSessionFromLoaded(loaded);
 
             intro.setModel(`${modelSelection.model}  ↩ ${loaded.name}`);
             setTimeout(() => {

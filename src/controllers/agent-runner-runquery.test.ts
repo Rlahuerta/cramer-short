@@ -254,6 +254,15 @@ describe('runQuery — failed model call', () => {
     expect((chatHistory.saveAnswer as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
   });
 
+  it('does not auto-store a successful answer when memory is disabled', async () => {
+    fakeState.events = [{ ...erroredDone(), answer: 'ok', error: false }];
+    const ctrl = new AgentRunnerController({ memoryEnabled: false }, makeFakeChatHistory(), undefined, {
+      createAgent: fakeCreateAgent as never, autoStoreFromRun: fakeAutoStoreFromRun,
+    });
+    await ctrl.runQuery('AAPL');
+    expect(fakeAutoStoreFromRun).not.toHaveBeenCalled();
+  });
+
   it('does not auto-store the error answer as an insight', async () => {
     fakeState.events = [erroredDone()];
     const { ctrl } = makeController();
@@ -314,6 +323,9 @@ describe('runQuery — AbortError (cancellation)', () => {
     const result = await ctrl.runQuery('test');
     expect(result).toBeUndefined();
     expect(getError(ctrl)).toBeNull();
+    expect(ctrl.isProcessing).toBe(false);
+    expect(ctrl.workingState.status).toBe('idle');
+    expect(ctrl.history.at(-1)?.status).toBe('interrupted');
   });
 });
 

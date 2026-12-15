@@ -159,6 +159,11 @@ function cleanup(): void {
   }
 }
 
+function panelOutput(phase: string, window = 'selection', shift = 0, improvement = 0.02): string {
+  const panel = Array.from({ length: 25 }, (_, i) => [i * 5 + shift, phase === 'baseline' ? 0.26 : 0.26 - improvement]);
+  return 'FORECAST_LAB_METRICS ' + JSON.stringify({ panel, accuracy: 0.55, coverage: 0.9, seed: 12345, fixtureHash: 'a'.repeat(64), window });
+}
+
 function passingRunner(calls: string[]): ForecastLabCommandRunner {
   return async (command, context) => {
     calls.push(`${context.phase}:${command.id}`);
@@ -166,7 +171,7 @@ function passingRunner(calls: string[]): ForecastLabCommandRunner {
       id: command.id,
       command: command.command,
       exitCode: 0,
-      stdout: `${context.phase} ok`,
+      stdout: command.env?.FORECAST_LAB_WINDOW ? panelOutput(context.phase, command.env?.FORECAST_LAB_WINDOW) : `${context.phase} ok`,
       stderr: '',
       durationMs: 1,
       timedOut: false,
@@ -1284,14 +1289,17 @@ describe('forecast-lab runner', () => {
             getStructuredMutationLine(MULTI_ASSET_SHORTER_REACTIVE_WINDOW, 'minSamplesPerRegime'),
           );
         } else {
-          expect(context.cwd).toBe(process.cwd());
+          expect(context.cwd).toBe(getForecastLabCandidateWorktreePath('runner-test-structured'));
+          expect(readFileSync(join(context.cwd!, LIVE_MUTABLE_FILES[0]), 'utf8')).not.toContain(
+            getStructuredMutationLine(MULTI_ASSET_SHORTER_REACTIVE_WINDOW, 'momentumLookback'),
+          );
         }
 
         return {
           id: command.id,
           command: command.command,
           exitCode: 0,
-          stdout: `${context.phase} ok`,
+          stdout: command.env?.FORECAST_LAB_WINDOW ? panelOutput(context.phase, command.env?.FORECAST_LAB_WINDOW) : `${context.phase} ok`,
           stderr: '',
           durationMs: 1,
           timedOut: false,
@@ -1300,7 +1308,7 @@ describe('forecast-lab runner', () => {
     });
 
     expect(calls).toEqual([
-      `baseline:walk-forward-short-horizon:${process.cwd()}`,
+      `baseline:walk-forward-short-horizon:${getForecastLabCandidateWorktreePath('runner-test-structured')}`,
       `candidate:walk-forward-short-horizon:${resolve(getExperimentsDir(), 'worktrees', 'runner-test-structured')}`,
     ]);
     expect(result.decision.decision).toBe('keep');
@@ -1428,7 +1436,7 @@ describe('forecast-lab runner', () => {
           id: command.id,
           command: command.command,
           exitCode: 0,
-          stdout: `${context.phase} ok`,
+          stdout: command.env?.FORECAST_LAB_WINDOW ? panelOutput(context.phase, command.env?.FORECAST_LAB_WINDOW) : `${context.phase} ok`,
           stderr: '',
           durationMs: 1,
           timedOut: false,
@@ -1437,7 +1445,7 @@ describe('forecast-lab runner', () => {
     });
 
     expect(calls).toEqual([
-      `baseline:walk-forward-short-horizon:${process.cwd()}`,
+      `baseline:walk-forward-short-horizon:${getForecastLabCandidateWorktreePath('runner-test-structured-parent-child')}`,
       `candidate:walk-forward-short-horizon:${resolve(getExperimentsDir(), 'worktrees', 'runner-test-structured-parent-child')}`,
     ]);
     expect(result.manifest.parentRunId).toBe('runner-test-structured-parent-root');
@@ -1495,7 +1503,7 @@ describe('forecast-lab runner', () => {
           id: command.id,
           command: command.command,
           exitCode: 0,
-          stdout: `${context.phase} ok`,
+          stdout: command.env?.FORECAST_LAB_WINDOW ? panelOutput(context.phase, command.env?.FORECAST_LAB_WINDOW) : `${context.phase} ok`,
           stderr: '',
           durationMs: 1,
           timedOut: false,
@@ -1572,7 +1580,7 @@ describe('forecast-lab runner', () => {
           id: command.id,
           command: command.command,
           exitCode: 0,
-          stdout: `${context.phase} ok`,
+          stdout: command.env?.FORECAST_LAB_WINDOW ? panelOutput(context.phase, command.env?.FORECAST_LAB_WINDOW) : `${context.phase} ok`,
           stderr: '',
           durationMs: 1,
           timedOut: false,
@@ -1680,7 +1688,7 @@ describe('forecast-lab runner', () => {
           id: command.id,
           command: command.command,
           exitCode: 0,
-          stdout: `${context.phase} ok`,
+          stdout: command.env?.FORECAST_LAB_WINDOW ? panelOutput(context.phase, command.env?.FORECAST_LAB_WINDOW) : `${context.phase} ok`,
           stderr: '',
           durationMs: 1,
           timedOut: false,
@@ -1690,6 +1698,64 @@ describe('forecast-lab runner', () => {
 
     expect(result.manifest.parentRunId).toBe('runner-test-structured-payload-parent');
     expect(result.manifest.mutationId).toBe('markov-faster-decay-reaction');
+  });
+
+  for (const [label, output] of [
+    ['missing scores', 'ok'],
+    ['mismatched dates', panelOutput('candidate', 'selection', 1)],
+    ['different benchmark fixture', panelOutput('candidate').replace('a'.repeat(64), 'b'.repeat(64))],
+    ['wrong evaluation window', panelOutput('candidate', 'validation')],
+    ['unchanged Brier', panelOutput('candidate', 'selection', 0, 0)],
+  ] as const) {
+    it(`drops a passing multi-asset command with ${label}`, async () => {
+      const result = await runForecastLab({
+        profileId: 'multi-asset-markov-short-horizon', mutationMode: 'structured',
+        runId: 'runner-test-structured', ledgerPath: TEST_LEDGER_PATH,
+        commandRunner: async (command, context) => ({
+          ...await passingRunner([])(command, context),
+          stdout: context.phase === 'baseline' ? panelOutput('baseline') : output,
+        }),
+      });
+      expect(result.decision.decision).toBe('drop');
+    });
+  }
+
+  it('rejects live source changes outside the selected edit before activation', async () => {
+    const files = snapshotLiveMutableFiles();
+    const defaults = snapshotRuntimeDefaults();
+    const common = { profileId: 'multi-asset-markov-short-horizon', ledgerPath: TEST_LEDGER_PATH, commandRunner: passingRunner([]) } as const;
+    try {
+      await runForecastLab({ ...common, mutationMode: 'structured', runId: 'runner-test-structured' });
+      const path = join(LIVE_SOURCE_ROOT, LIVE_MUTABLE_FILES[0]);
+      const changed = files.get(LIVE_MUTABLE_FILES[0]) + '\n// concurrent change\n';
+      writeFileSync(path, changed);
+      await expect(promoteForecastLab({ ...common, liveSourceRoot: LIVE_SOURCE_ROOT, runId: 'runner-test-promote-verify' }))
+        .rejects.toThrow(/live source/i);
+      expect(readFileSync(path, 'utf8')).toBe(changed);
+    } finally {
+      restoreLiveMutableFiles(files);
+      restoreRuntimeDefaults(defaults);
+    }
+  });
+
+  it('promotes the complete evaluated lineage even when its parent was never activated', async () => {
+    const liveFiles = snapshotLiveMutableFiles();
+    const defaults = snapshotRuntimeDefaults();
+    const profileId = 'multi-asset-markov-short-horizon';
+    const common = { profileId, ledgerPath: TEST_LEDGER_PATH, commandRunner: passingRunner([]) } as const;
+    try {
+      await runForecastLab({ ...common, mutationMode: 'structured', runId: 'runner-test-parent', mutator: 'markov-shorter-reactive-window' });
+      const child = await runForecastLab({ ...common, mutationMode: 'structured', runId: 'runner-test-child', mutator: 'markov-faster-decay-reaction' });
+      const promoted = await promoteForecastLab({ ...common, liveSourceRoot: LIVE_SOURCE_ROOT, runId: 'runner-test-promote-child' });
+      const core = readFileSync(join(LIVE_SOURCE_ROOT, 'src/tools/finance/markov-distribution/core.ts'), 'utf8');
+      expect(core).toContain(getStructuredMutationLine(MULTI_ASSET_SHORTER_REACTIVE_WINDOW, 'momentumLookback'));
+      expect(core).toContain(getStructuredMutationLine(MULTI_ASSET_FASTER_DECAY_REACTION, 'transitionDecay'));
+      expect(child.manifest.candidateHash).toHaveLength(64);
+      expect(promoted.manifest.candidateHash).toBe(child.manifest.candidateHash);
+    } finally {
+      restoreLiveMutableFiles(liveFiles);
+      restoreRuntimeDefaults(defaults);
+    }
   });
 
   it('promotes the latest kept structured run by replaying its persisted payload in an isolated staging workspace', async () => {
@@ -1726,14 +1792,14 @@ describe('forecast-lab runner', () => {
               getStructuredMutationLine(MULTI_ASSET_SHORTER_REACTIVE_WINDOW, 'scoreAggregationCalibrationWindow'),
             );
           } else {
-            expect(context.cwd).toBe(process.cwd());
+            expect(context.cwd).toBe(promotionWorktreePath);
           }
 
           return {
             id: command.id,
             command: command.command,
             exitCode: 0,
-            stdout: `${context.phase} ok`,
+            stdout: command.env?.FORECAST_LAB_WINDOW ? panelOutput(context.phase, command.env?.FORECAST_LAB_WINDOW) : `${context.phase} ok`,
             stderr: '',
             durationMs: 1,
             timedOut: false,
@@ -1742,7 +1808,7 @@ describe('forecast-lab runner', () => {
       });
 
       expect(calls).toEqual([
-        `baseline:walk-forward-short-horizon:${process.cwd()}`,
+        `baseline:walk-forward-short-horizon:${promotionWorktreePath}`,
         `candidate:walk-forward-short-horizon:${promotionWorktreePath}`,
       ]);
       expect(result.sourceRunId).toBe('runner-test-promote-source');
@@ -2336,7 +2402,7 @@ describe('forecast-lab runner', () => {
           id: command.id,
           command: command.command,
           exitCode: 0,
-          stdout: `${context.phase} ok`,
+          stdout: command.env?.FORECAST_LAB_WINDOW ? panelOutput(context.phase, command.env?.FORECAST_LAB_WINDOW) : `${context.phase} ok`,
           stderr: '',
           durationMs: 1,
           timedOut: false,
@@ -2400,7 +2466,7 @@ describe('forecast-lab runner', () => {
           id: command.id,
           command: command.command,
           exitCode: 0,
-          stdout: `${context.phase} ok`,
+          stdout: panelOutput(context.phase, command.env?.FORECAST_LAB_WINDOW),
           stderr: '',
           durationMs: 1,
           timedOut: false,

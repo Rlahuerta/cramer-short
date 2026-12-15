@@ -336,7 +336,7 @@ const PROFILES_BY_ID = deepFreeze({
     baselineCommands: WALK_FORWARD_SHORT_HORIZON_COMMANDS,
     candidateCommands: WALK_FORWARD_SHORT_HORIZON_COMMANDS,
     minimumMetrics: [
-      // The referenced Bun test is a status gate; it prints tables but does not export JSON metrics.
+      // Structured experiments also require matched walk-forward scores in decideExperiment.
       {
         name: 'walkForwardShortHorizonTestExitCode',
         baselinePath: 'baseline.exitCode',

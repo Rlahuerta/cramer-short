@@ -86,33 +86,16 @@ export function runPython(script: string): Promise<string> {
   const python = findCondaPython();
   const repoRoot = findRepoRoot();
 
-  return new Promise((resolve, reject) => {
-    const proc = Bun.spawn({
-      cmd: [python, '-c', script],
-      cwd: repoRoot,
-      env: { ...getEnvironment(), PYTHONPATH: repoRoot },
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    proc.stdout.pipeTo(
-      new WritableStream({
-        write(chunk) {
-          stdout.push(new TextDecoder().decode(chunk));
-        },
-      }),
-    );
-    proc.stderr.pipeTo(
-      new WritableStream({
-        write(chunk) {
-          stderr.push(new TextDecoder().decode(chunk));
-        },
-      }),
-    );
-    proc.exited.then((code) => {
-      if (code !== 0) reject(new Error(`Python exited ${code}: ${stderr.join('')}`));
-      else resolve(stdout.join('').trim());
-    });
+  const proc = Bun.spawn({
+    cmd: [python, '-c', script],
+    cwd: repoRoot,
+    env: { ...getEnvironment(), PYTHONPATH: repoRoot },
+    stdout: 'pipe',
+    stderr: 'pipe',
   });
+  return Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+    .then(([code, stdout, stderr]) => {
+      if (code !== 0) throw new Error(`Python exited ${code}: ${stderr}`);
+      return stdout.trim();
+    });
 }

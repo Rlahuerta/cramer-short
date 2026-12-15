@@ -21,6 +21,15 @@ function makeBundle(
 }
 
 describe('arbiter replay labeler', () => {
+  it('leaves stale settlements pending and records actual settlement timing', () => {
+    const bundle = { capturedAt: '2026-01-01T12:00:00Z', ticker: 'BTC', currentPrice: 100, horizonDays: 1, warnings: [] };
+    const label = (at: string) => labelReplayBundle(bundle, { points: [{ at, price: 125 }] }, at);
+    expect(label('2026-02-01T00:00:00Z').labels).toBeUndefined();
+    expect(label('2026-01-03T00:00:00Z').labels?.forecast).toMatchObject({
+      settledAt: '2026-01-03T00:00:00Z', settlementDelayMs: 43_200_000,
+    });
+  });
+
   it('labels terminal markets from the settlement price at the forecast horizon', () => {
     const bundle = makeBundle({
       marketId: 'pm-terminal',
@@ -42,6 +51,8 @@ describe('arbiter replay labeler', () => {
     }, '2026-05-08T12:00:00.000Z');
 
     expect(labeled.labels?.forecast).toEqual({
+      settledAt: '2026-05-08T00:00:00.000Z',
+      settlementDelayMs: 0,
       realizedPrice: 71000,
       realizedReturn: (71000 - 68000) / 68000,
       actualBinary: 1,
@@ -68,6 +79,11 @@ describe('arbiter replay labeler', () => {
       semantics: 'barrier_touch',
       extractedPriceLevels: [70000],
     });
+
+    const sparse = labelReplayBundle(bundle, {
+      points: [{ at: '2026-05-08T00:00:00.000Z', price: 69000 }],
+    }, '2026-05-08T12:00:00.000Z');
+    expect(sparse.labels?.semantic?.[0]?.outcome).toBe('unsupported');
 
     const labeled = labelReplayBundle(bundle, {
       points: [

@@ -34,6 +34,7 @@ export interface ShortHorizonReplayBenchmarkReport {
   formatVersion: 'polymarket-short-horizon-benchmark.v1';
   generatedAt: string;
   sourcePath: string;
+  settlementQuality?: { timed: number; unknown: number; maxDelayMs: number | null };
   totalBundleCount: number;
   shortHorizonBundleCount: number;
   shortHorizonLabeledBundleCount: number;
@@ -106,7 +107,14 @@ export function runShortHorizonReplayBenchmark(params: {
     0,
   );
 
+  const labels = params.bundles.flatMap(bundle => bundle.labels?.forecast ?? []);
+  const delays = labels.flatMap(label => label.settlementDelayMs ?? []);
   return {
+    settlementQuality: {
+      timed: delays.length,
+      unknown: labels.length - delays.length,
+      maxDelayMs: delays.length ? delays.reduce((a, b) => Math.max(a, b)) : null,
+    },
     formatVersion: 'polymarket-short-horizon-benchmark.v1',
     generatedAt: params.generatedAt ?? new Date().toISOString(),
     sourcePath: params.sourcePath ?? DEFAULT_ARBITER_REPLAY_CACHE_BUNDLES_PATH,

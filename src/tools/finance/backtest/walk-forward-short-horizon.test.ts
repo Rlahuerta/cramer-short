@@ -1,4 +1,5 @@
 import { describe, beforeAll, expect } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { integrationIt } from '@/utils/test-guards.js';
@@ -92,6 +93,44 @@ describe('Walk-forward short-horizon ablation (Phase 1 Discovery B1)', () => {
   });
 
   integrationIt('compares warmup, decay, and post-break variants across 7d/14d/30d', async () => {
+    // Structured runs use only the shipped variant. Keep final validation out of selection.
+    const window = process.env.FORECAST_LAB_WINDOW;
+    if (window === 'selection' || window === 'validation') {
+      const dates = fixture.tickers.SPY.dates;
+      const split = Math.floor(dates.length * 0.7);
+      const start = window === 'selection' ? 120 : split;
+      const end = window === 'selection' ? split : dates.length;
+      const byOrigin = new Map<number, BacktestStep[]>();
+      const seed = 12345;
+      for (const ticker of TICKERS) {
+        expect(fixture.tickers[ticker].dates).toEqual(dates);
+        for (const horizon of HORIZONS) {
+          const result = await walkForward({
+            ticker, horizon, prices: fixture.tickers[ticker].closes.slice(0, end),
+            warmup: start, stride: 5, randomState: seed,
+          });
+          expect(result.errors).toEqual([]);
+          for (const step of result.steps) {
+            if (step.t + 30 >= end) continue;
+            const group = byOrigin.get(step.t) ?? [];
+            group.push(step);
+            byOrigin.set(step.t, group);
+          }
+        }
+      }
+      const panel = Array.from(byOrigin, ([t, steps]) => {
+        expect(steps).toHaveLength(TICKERS.length * HORIZONS.length);
+        return [Date.parse(dates[t]), brierScore(steps)];
+      });
+      const steps = [...byOrigin.values()].flat();
+      const metrics = {
+        window, seed, start: dates[start], end: dates[end - 1], panel,
+        fixtureHash: createHash('sha256').update(JSON.stringify(fixture)).digest('hex'),
+        accuracy: directionalAccuracy(steps), coverage: ciCoverage(steps),
+      };
+      console.log(`FORECAST_LAB_METRICS ${JSON.stringify(metrics)}`);
+      return;
+    }
     const variants: VariantDefinition[] = [
       { key: 'baseline-120', label: 'baseline warmup=120', warmup: 120 },
       { key: 'trend-penalty-only', label: 'warmup=120 trend-penalty-only', warmup: 120, trendPenaltyOnlyBreakConfidence: true },

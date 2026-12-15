@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { renameSync, rmSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   DEFAULT_ARBITER_REPLAY_BUNDLES_PATH,
@@ -69,9 +70,35 @@ function assertReadableBundles(path: string, label: string): ArbiterReplayBundle
   return bundles;
 }
 
-function copyArtifact(sourcePath: string, targetPath: string): void {
-  mkdirSync(dirname(targetPath), { recursive: true });
-  copyFileSync(sourcePath, targetPath);
+// Stage beside each target for atomic renames. Publish the receipt last.
+function publishArtifacts(files: [string, Buffer | string][]): void {
+  const id = randomUUID();
+  const staged = files.map(([path, data]) => ({
+    path, data, temp: path + '.' + id, backup: path + '.' + id + '.bak', exists: existsSync(path),
+  }));
+  const committed: typeof staged = [];
+  try {
+    for (const file of staged) {
+      mkdirSync(dirname(file.path), { recursive: true });
+      writeFileSync(file.temp, file.data, { flag: 'wx' });
+      if (file.exists) copyFileSync(file.path, file.backup);
+    }
+    for (const file of staged) {
+      renameSync(file.temp, file.path);
+      committed.push(file);
+    }
+  } catch (error) {
+    for (const file of committed.reverse()) {
+      if (file.exists) renameSync(file.backup, file.path);
+      else rmSync(file.path, { force: true });
+    }
+    throw error;
+  } finally {
+    for (const file of staged) {
+      rmSync(file.temp, { force: true });
+      rmSync(file.backup, { force: true });
+    }
+  }
 }
 
 function assertNoRawReplayBundleCollision(label: string, path: string): void {
@@ -140,12 +167,23 @@ export function promoteReplayLabelArtifacts(params: {
   assertRequiredArtifactExists(stagedLabelReportPath, 'label report');
   assertRequiredArtifactExists(stagedBenchmarkReportPath, 'benchmark report');
 
-  assertReadableBundles(stagedLabeledPath, 'staged labeled JSONL');
-  copyArtifact(stagedLabeledPath, promotedLabeledPath);
-  copyArtifact(stagedLabelReportPath, promotedLabelReportPath);
-  copyArtifact(stagedBenchmarkReportPath, promotedBenchmarkReportPath);
-
-  const promotedBundles = assertReadableBundles(promotedLabeledPath, 'promoted labeled JSONL');
+  const promotedBundles = assertReadableBundles(stagedLabeledPath, 'staged labeled JSONL');
+  const data = readFileSync(stagedLabeledPath);
+  const datasetHash = createHash('sha256').update(data).digest('hex');
+  const labelText = readFileSync(stagedLabelReportPath, 'utf8');
+  const benchmarkText = readFileSync(stagedBenchmarkReportPath, 'utf8');
+  const labels = JSON.parse(labelText);
+  const report = JSON.parse(benchmarkText);
+  const labeled = promotedBundles.filter(bundle => bundle.labels?.forecast);
+  if (labels?.formatVersion !== 'replay-label-batch-report.v1'
+    || report?.formatVersion !== 'replay-label-benchmark-report.v1'
+    || labels.datasetHash !== datasetHash || report.datasetHash !== datasetHash
+    || labels.summary?.total !== promotedBundles.length
+    || labels.summary.alreadyLabeled + labels.summary.newlyLabeled !== labeled.length
+    || report.benchmark?.totalBundleCount !== promotedBundles.length
+    || report.benchmark.shortHorizonLabeledBundleCount !== labeled.filter(b => b.horizonDays <= 3).length) {
+    throw new Error('Replay reports do not match the staged dataset. Run replay-label again before promotion.');
+  }
   const receipt: ReplayLabelPromotionReceipt = {
     formatVersion: 'replay-label-promotion-receipt.v1',
     promotedAt,
@@ -164,8 +202,12 @@ export function promoteReplayLabelArtifacts(params: {
     labeledBundleCount: promotedBundles.filter((bundle) => bundle.labels?.forecast !== undefined).length,
   };
 
-  mkdirSync(dirname(receiptPath), { recursive: true });
-  writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf-8');
+  publishArtifacts([
+    [promotedLabeledPath, data],
+    [promotedLabelReportPath, labelText],
+    [promotedBenchmarkReportPath, benchmarkText],
+    [receiptPath, `${JSON.stringify(receipt, null, 2)}\n`],
+  ]);
   return {
     receipt,
     bundles: promotedBundles,

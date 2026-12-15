@@ -1,3 +1,4 @@
+import { getAssetProfile } from './markov-distribution/asset-profile.js';
 import { MS_PER_DAY } from '../../utils/time.js';
 import type {
   ArbiterReplayBundle,
@@ -48,11 +49,17 @@ function latestPointTimeMs(history: ReplayPriceHistory): number | null {
 function settlementPoint(
   history: ReplayPriceHistory,
   targetTimeMs: number,
+  ticker: string,
 ): ReplayPricePoint | null {
-  const points = sortPoints(history.points);
-  const atOrAfter = points.find((point) => Date.parse(point.at) >= targetTimeMs);
-  if (atOrAfter) return atOrAfter;
-  return points.length > 0 ? points[points.length - 1]! : null;
+  // Daily closes may lag by less than one bar. Allow a weekend for exchange-traded assets.
+  let deadline = targetTimeMs + MS_PER_DAY;
+  if (getAssetProfile(ticker).type !== 'crypto') {
+    while ([0, 6].includes(new Date(deadline - 1).getUTCDay())) deadline += MS_PER_DAY;
+  }
+  return sortPoints(history.points).find(point => {
+    const time = Date.parse(point.at);
+    return time >= targetTimeMs && time < deadline;
+  }) ?? null;
 }
 
 function pointsInWindow(
@@ -84,18 +91,19 @@ function labelBarrierOutcome(
 
   if (/\btrade at\b/.test(lower)) {
     const touched = path.some((point) => Math.abs(point.price - level) / level <= 0.0025);
-    return touched ? 'yes' : 'no';
+    return touched ? 'yes' : 'unsupported';
   }
 
   const minPrice = path.reduce((min, point) => Math.min(min, point.price), Number.POSITIVE_INFINITY);
   const maxPrice = path.reduce((max, point) => Math.max(max, point.price), Number.NEGATIVE_INFINITY);
   if (!Number.isFinite(minPrice) || !Number.isFinite(maxPrice)) return 'unsupported';
 
+  // A sampled close can prove a touch, but cannot rule out an intrabar touch.
   if (/\b(dip|drop below|fall below|below|under)\b/.test(lower)) {
-    return minPrice <= level ? 'yes' : 'no';
+    return minPrice <= level ? 'yes' : 'unsupported';
   }
 
-  return maxPrice >= level ? 'yes' : 'no';
+  return maxPrice >= level ? 'yes' : 'unsupported';
 }
 
 function labelRangeOutcome(
@@ -124,11 +132,13 @@ export function evaluateReplayLabelEligibility(
     };
   }
 
-  const forecastReady = bundle.currentPrice !== null && latestMs >= forecastTargetTimeMs(bundle);
+  const forecastReady = bundle.currentPrice !== null && settlementPoint(history, forecastTargetTimeMs(bundle), bundle.ticker) !== null;
   if (bundle.currentPrice === null) {
     pendingReasons.push('Bundle is missing currentPrice, so forecast labels cannot be computed.');
   } else if (!forecastReady) {
-    pendingReasons.push('Forecast horizon has not elapsed in the supplied price history.');
+    pendingReasons.push(latestMs >= forecastTargetTimeMs(bundle)
+      ? 'No price near the forecast settlement time.'
+      : 'Forecast horizon has not elapsed in the supplied price history.');
   }
 
   const scorableMarkets = (bundle.polymarket?.selectedMarkets ?? []).filter((market) =>
@@ -158,7 +168,7 @@ export function labelReplaySemanticMarket(
   labeledAt: string,
 ): ArbiterReplaySemanticLabel {
   const targetTimeMs = marketTargetTimeMs(market, bundle);
-  const settlement = settlementPoint(history, targetTimeMs);
+  const settlement = settlementPoint(history, targetTimeMs, bundle.ticker);
   const path = pointsInWindow(history, Date.parse(bundle.capturedAt), targetTimeMs);
 
   if (!settlement) {
@@ -218,7 +228,7 @@ export function labelReplayBundle(
     return bundle;
   }
 
-  const forecastSettlement = settlementPoint(history, forecastTargetTimeMs(bundle));
+  const forecastSettlement = settlementPoint(history, forecastTargetTimeMs(bundle), bundle.ticker);
   if (!forecastSettlement) return bundle;
 
   const realizedReturn = (forecastSettlement.price - bundle.currentPrice) / bundle.currentPrice;
@@ -231,6 +241,8 @@ export function labelReplayBundle(
     labels: {
       ...(bundle.labels ?? {}),
       forecast: {
+        settledAt: forecastSettlement.at,
+        settlementDelayMs: Date.parse(forecastSettlement.at) - forecastTargetTimeMs(bundle),
         realizedPrice: forecastSettlement.price,
         realizedReturn,
         actualBinary: realizedReturn > 0 ? 1 : 0,

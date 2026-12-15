@@ -100,6 +100,8 @@ export interface ArbiterReplayPolymarketMarket {
 }
 
 export interface ArbiterReplayForecastLabel {
+  settledAt?: string;
+  settlementDelayMs?: number;
   realizedPrice: number;
   realizedReturn: number;
   actualBinary: 0 | 1;
@@ -608,6 +610,10 @@ export function parseArbiterReplayBundleLine(rawLine: string): ArbiterReplayBund
       if (!isRecord(parsed.labels)) return null;
       if (parsed.labels.forecast !== undefined) {
         if (!isRecord(parsed.labels.forecast)) return null;
+        const { settledAt, settlementDelayMs } = parsed.labels.forecast;
+        if (settledAt !== undefined || settlementDelayMs !== undefined) {
+          if (!isIsoTimestamp(settledAt) || !isFiniteNumber(settlementDelayMs) || settlementDelayMs < 0) return null;
+        }
         if (!isFiniteNumber(parsed.labels.forecast.realizedPrice) || parsed.labels.forecast.realizedPrice <= 0) return null;
         if (!isFiniteNumber(parsed.labels.forecast.realizedReturn)) return null;
         if (parsed.labels.forecast.actualBinary !== 0 && parsed.labels.forecast.actualBinary !== 1) return null;
@@ -676,6 +682,10 @@ export function parseArbiterReplayBundleLine(rawLine: string): ArbiterReplayBund
       ? {
           ...(parsedForecastLabel ? {
             forecast: {
+              ...(parsedForecastLabel.settledAt !== undefined ? {
+                settledAt: parsedForecastLabel.settledAt as string,
+                settlementDelayMs: parsedForecastLabel.settlementDelayMs as number,
+              } : {}),
               realizedPrice: parsedForecastLabel.realizedPrice as number,
               realizedReturn: parsedForecastLabel.realizedReturn as number,
               actualBinary: parsedForecastLabel.actualBinary as 0 | 1,

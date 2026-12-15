@@ -394,7 +394,7 @@ describe('E2E: flush() saves session before process.exit()', () => {
     const loaded = await ctrlB.loadSession(entry.id);
     expect(loaded).not.toBeNull();
 
-    ctrlB.startSessionFromLoaded(loaded!);
+    await ctrlB.startSessionFromLoaded(loaded!);
     ctrlB.autosave(makeItems(4), makeChatHistory(4)); // extended history
     await ctrlB.flush();
 

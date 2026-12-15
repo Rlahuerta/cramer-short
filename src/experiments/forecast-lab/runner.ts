@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -23,7 +24,7 @@ import {
   prepareForecastLabPromotionWorkspace,
   withForecastLabCandidateWorkspace,
 } from './git.js';
-import { decideRun, type ForecastLabDecisionSummary } from './decision.js';
+import { checkPairedScores, decideRun, type ForecastLabDecisionSummary } from './decision.js';
 import { getForecastLabProfile, listForecastLabStructuredMutations } from './profiles.js';
 import type { ForecastLabCommand, ForecastLabProfile } from './profiles.js';
 import type {
@@ -840,13 +841,17 @@ async function runGate(
   cwd: string,
   progress?: (message: string) => void,
   output?: (chunk: string) => void,
+  window?: 'selection' | 'validation',
 ): Promise<ForecastLabGateSummary> {
   const commands = phase === 'baseline' ? profile.baselineCommands : profile.candidateCommands;
   const results: ForecastLabCommandResult[] = [];
 
   for (const command of commands) {
     progress?.(`${phase}: running ${command.id} — ${command.command}`);
-    const result = await commandRunner(command, { phase, profile, runId, cwd, output });
+    const gateCommand = window && profile.id === 'multi-asset-markov-short-horizon'
+      ? { ...command, env: { ...command.env, FORECAST_LAB_WINDOW: window } }
+      : command;
+    const result = await commandRunner(gateCommand, { phase, profile, runId, cwd, output });
     progress?.(`${phase}: completed ${command.id} (exit ${result.exitCode}, ${result.durationMs}ms)`);
     const metrics = parseForecastLabMetrics(result.stdout);
     results.push(metrics === undefined ? result : { ...result, metrics });
@@ -868,6 +873,19 @@ async function runGate(
     commands: results,
     ...(summaryMetrics !== undefined ? { metrics: summaryMetrics } : {}),
   };
+}
+
+function decideExperiment(
+  profile: ForecastLabProfile,
+  baseline: ForecastLabGateSummary,
+  candidate: ForecastLabGateSummary,
+  window: 'selection' | 'validation',
+) {
+  const decision = decideRun(profile, baseline, candidate);
+  if (baseline.exitCode !== 0) return { ...decision, decision: 'drop' as const, reason: 'Baseline command failed.' };
+  return profile.id === 'multi-asset-markov-short-horizon'
+    ? checkPairedScores(decision, window, baseline.metrics, candidate.metrics)
+    : decision;
 }
 
 function dropSkippedMutation(decision: ForecastLabDecisionSummary): ForecastLabDecisionSummary {
@@ -1254,6 +1272,8 @@ function readStructuredMutationSeed(
 
   for (const parentEntry of parentEntries) {
     const replayedMutations: ForecastLabMarkovParameterMutationCandidate[] = [];
+    const usedMutationIds = new Set<string>();
+    let complete = false;
     const seenRunIds = new Set<string>();
     let currentRunId: string | undefined = parentEntry.runId;
     let latestManifest: ForecastLabRunManifest = readRunManifest(getExperimentRunManifestPath(parentEntry.runId));
@@ -1303,7 +1323,9 @@ function readStructuredMutationSeed(
       if (manifest.mutationId !== undefined && replayedMutation.id !== manifest.mutationId) {
         throw new ForecastLabRunnerError(`Forecast-lab parent run "${currentRunId}" has inconsistent mutation replay metadata.`);
       }
-      replayedMutations.push(replayedMutation);
+      usedMutationIds.add(replayedMutation.id);
+      if (!complete) replayedMutations.push(replayedMutation);
+      if (manifest.candidateHash) complete = true;
       currentRunId = manifest.parentRunId;
       latestManifest = manifest;
     }
@@ -1317,11 +1339,19 @@ function readStructuredMutationSeed(
       rootRunId: latestManifest.lineage!.rootRunId,
       generation: parentEntry.lineage!.generation + 1,
       replayedMutations: replayedMutations.reverse(),
-      usedMutationIds: new Set(replayedMutations.map((mutation) => mutation.id)),
+      usedMutationIds,
     };
   }
 
   return undefined;
+}
+
+function hashCandidate(root: string, profile: ForecastLabProfile, edits?: Map<string, string>): string {
+  const hash = createHash('sha256');
+  for (const file of [...profile.mutation.mutableFiles].sort()) {
+    hash.update(file).update('\0').update(edits?.get(file) ?? readFileSync(resolve(root, file))).update('\0');
+  }
+  return hash.digest('hex');
 }
 
 function applyStructuredMutation(
@@ -1364,7 +1394,11 @@ function applyStructuredMutation(
     mutatedFiles,
     patchSummary: [...selectedMutation.patchSummary],
     mutationSpecSummary: selectedMutation.specSummary,
-    mutationReplayPayload: snapshotForecastLabMarkovParameterMutation(selectedMutation),
+    mutationReplayPayload: snapshotForecastLabMarkovParameterMutation({
+      ...selectedMutation,
+      edits: [...(seed?.replayedMutations ?? []), selectedMutation].flatMap(m => m.edits),
+      patchSummary: [...(seed?.replayedMutations ?? []), selectedMutation].flatMap(m => m.patchSummary),
+    }),
     mutatorRanking: ranking,
   };
 }
@@ -1377,7 +1411,12 @@ function buildStructuredMutationFileUpdates(
   readonly previousContents: Map<string, string>;
 } {
   const updatedFiles = new Map<string, string>();
-  applyStructuredMutationEdits(rootDir, updatedFiles, mutation);
+  // A promoted ancestor may already be present in the live checkout.
+  const remaining = mutation.edits.filter(edit => {
+    const file = readStructuredMutationFileContents(rootDir, edit.filePath);
+    return file.includes(edit.search) || countOccurrences(file, edit.replace) !== 1;
+  });
+  applyStructuredMutationEdits(rootDir, updatedFiles, { ...mutation, edits: remaining });
   return {
     updatedFiles,
     previousContents: new Map(
@@ -1453,6 +1492,7 @@ function applyStructuredMutationToLiveSource(
   profile: ForecastLabProfile,
   mutation: ForecastLabMarkovParameterMutationCandidate,
   rootDir: string,
+  expectedHash?: string,
 ): {
   readonly mutatedFiles: readonly string[];
   readonly previousContents: Map<string, string>;
@@ -1468,6 +1508,9 @@ function applyStructuredMutationToLiveSource(
   }
 
   const { updatedFiles, previousContents } = buildStructuredMutationFileUpdates(rootDir, mutation);
+  if (expectedHash && hashCandidate(rootDir, profile, updatedFiles) !== expectedHash) {
+    throw new ForecastLabRunnerError('Live source differs from the verified promotion candidate.');
+  }
   const mutatedFiles = applyForecastLabCandidateEdits(
     rootDir,
     [...updatedFiles.entries()].map(([path, contents]) => ({ path, contents })),
@@ -1624,6 +1667,7 @@ type PromotionSourceInvariantSnapshot = {
   readonly startedAt: string;
   readonly profileId: string;
   readonly targetSubsystem: string;
+  readonly candidateHash?: string;
   readonly baselineCommit?: string;
   readonly candidateBranch: string;
   readonly allowedGlobs: readonly string[];
@@ -1651,6 +1695,7 @@ function snapshotPromotionSourceInvariants(manifest: ForecastLabRunManifest): Pr
     startedAt: manifest.startedAt,
     profileId: manifest.profileId,
     targetSubsystem: manifest.targetSubsystem,
+    ...(manifest.candidateHash ? { candidateHash: manifest.candidateHash } : {}),
     ...(manifest.baselineCommit !== undefined ? { baselineCommit: manifest.baselineCommit } : {}),
     candidateBranch: manifest.candidateBranch,
     allowedGlobs: [...manifest.allowedGlobs],
@@ -1829,13 +1874,29 @@ export async function promoteForecastLab(options: ForecastLabPromotionOptions): 
     });
 
     try {
+      if (source.manifest.baselineCommit && source.manifest.baselineCommit !== workspace.baselineCommit) {
+        throw new ForecastLabRunnerError('Re-evaluate the candidate against the current commit before promotion.');
+      }
+      progress?.('forecast-lab: starting promotion baseline gate');
+      const baseline = await runGate('baseline', profile, runId, commandRunner, workspace.metadata.rootDir, progress, output, 'validation');
+      writeJsonArtifact(baselinePath, baseline);
+      progress?.(`forecast-lab: promotion baseline results written to ${baselinePath}`);
+
       const structuredMutation = stageStructuredMutationReplay(
         workspace.metadata.rootDir,
         profile,
         source.replayPayload,
         source.manifest,
       );
+      const candidateHash = hashCandidate(workspace.metadata.rootDir, profile);
+      if (source.manifest.parentRunId && !source.manifest.candidateHash) {
+        throw new ForecastLabRunnerError('Re-evaluate this legacy child run before promotion to verify its complete lineage.');
+      }
+      if (source.manifest.candidateHash && source.manifest.candidateHash !== candidateHash) {
+        throw new ForecastLabRunnerError('Promotion candidate differs from the evaluated files.');
+      }
       const manifest: ForecastLabRunManifest = {
+        candidateHash,
         runId,
         startedAt,
         profileId: profile.id,
@@ -1866,11 +1927,6 @@ export async function promoteForecastLab(options: ForecastLabPromotionOptions): 
       progress?.(`forecast-lab: promoted files ${structuredMutation.mutatedFiles.join(', ')}`);
       progress?.(`forecast-lab: promoted patch summary ${structuredMutation.patchSummary.join(' | ')}`);
 
-      progress?.('forecast-lab: starting promotion baseline gate');
-      const baseline = await runGate('baseline', profile, runId, commandRunner, process.cwd(), progress, output);
-      writeJsonArtifact(baselinePath, baseline);
-      progress?.(`forecast-lab: promotion baseline results written to ${baselinePath}`);
-
       progress?.('forecast-lab: starting promotion candidate gate');
       const candidate = await runGate(
         'candidate',
@@ -1880,12 +1936,13 @@ export async function promoteForecastLab(options: ForecastLabPromotionOptions): 
         workspace.metadata.rootDir,
         progress,
         output,
+        'validation',
       );
       const candidateArtifact = buildCandidateArtifact(candidate, manifest, structuredMutation, false);
       writeJsonArtifact(candidatePath, candidateArtifact);
       progress?.(`forecast-lab: promotion candidate results written to ${candidatePath}`);
 
-      const decision = decideRun(profile, baseline, candidate);
+      const decision = decideExperiment(profile, baseline, candidate, 'validation');
       if (decision.decision !== 'keep') {
         writeJsonArtifact(decisionPath, {
           ...decision,
@@ -1904,6 +1961,9 @@ export async function promoteForecastLab(options: ForecastLabPromotionOptions): 
         );
       }
 
+      if (hashCandidate(workspace.metadata.rootDir, profile) !== candidateHash) {
+        throw new ForecastLabRunnerError('Candidate files changed during promotion verification.');
+      }
       const refreshedSourceManifest = revalidatePromotionSourceAfterVerification(profile, source);
       const sourcePromotion = refreshedSourceManifest.promotion;
       if (!sourcePromotion || sourcePromotion.status === 'promoted' || sourcePromotion.status === 'activated') {
@@ -1924,7 +1984,7 @@ export async function promoteForecastLab(options: ForecastLabPromotionOptions): 
         workspace: workspace.metadata,
       };
       const liveReplayMutation = replayForecastLabMarkovParameterMutation(structuredMutation.mutationReplayPayload);
-      const liveActivation = applyStructuredMutationToLiveSource(profile, liveReplayMutation, liveSourceRoot);
+      const liveActivation = applyStructuredMutationToLiveSource(profile, liveReplayMutation, liveSourceRoot, candidateHash);
       const activatedAt = now().toISOString();
       const promotion: Extract<ForecastLabPromotionState, { status: 'activated' }> = {
         status: 'activated',
@@ -2211,10 +2271,9 @@ export async function runForecastLab(options: ForecastLabRunOptions): Promise<Fo
   const commandRunner = options.commandRunner ?? defaultForecastLabCommandRunner;
   const workspaceMaterializePaths = options.commandRunner ? profile.mutation.mutableFiles : undefined;
   const lightweightWorkspace = options.commandRunner !== undefined;
-  const baselineCwd = process.cwd();
-  const runBaselineGate = async (): Promise<ForecastLabGateSummary> => {
+  const runBaselineGate = async (baselineCwd = process.cwd()): Promise<ForecastLabGateSummary> => {
     progress?.('forecast-lab: starting baseline gate');
-    const baseline = await runGate('baseline', profile, runId, commandRunner, baselineCwd, progress, output);
+    const baseline = await runGate('baseline', profile, runId, commandRunner, baselineCwd, progress, output, mutationPlan.runRealMutation ? 'selection' : undefined);
     writeJsonArtifact(baselinePath, baseline);
     progress?.(`forecast-lab: baseline results written to ${baselinePath}`);
     return baseline;
@@ -2265,6 +2324,9 @@ export async function runForecastLab(options: ForecastLabRunOptions): Promise<Fo
             .filter((entry) => entry.profileId === profile.id && entry.mutationMode === 'structured' && entry.decision !== 'keep')
             .flatMap((entry) => (entry.mutationId ? [entry.mutationId] : []))),
       );
+      if (workspace.baselineCommit !== baselineCommit) throw new ForecastLabRunnerError('Baseline commit changed during setup.');
+      progress?.(`forecast-lab: selected mutator ${selectedMutation.id} (${selectedMutation.mutatorId})`);
+      const baseline = await runBaselineGate(workspace.metadata.rootDir);
       const mutation = applyStructuredMutation(
         workspace.metadata.rootDir,
         profile,
@@ -2279,6 +2341,7 @@ export async function runForecastLab(options: ForecastLabRunOptions): Promise<Fo
       manifest.lineage = mutation.lineage;
       manifest.mutationSpecSummary = mutation.mutationSpecSummary;
       manifest.mutationReplayPayload = mutation.mutationReplayPayload;
+      manifest.candidateHash = hashCandidate(workspace.metadata.rootDir, profile);
       manifest.candidateWorkspace = workspace.metadata;
       if (mutation.parentRunId !== undefined) {
         manifest.parentRunId = mutation.parentRunId;
@@ -2296,13 +2359,11 @@ export async function runForecastLab(options: ForecastLabRunOptions): Promise<Fo
       if (mutatorRanking) {
         progress?.(formatForecastLabMutatorHealthProgress(mutatorRanking));
       }
-      progress?.(`forecast-lab: selected mutator ${mutation.selectedMutatorId} (${mutation.mutatorId})`);
       progress?.(`forecast-lab: mutated files ${mutation.mutatedFiles.join(', ')}`);
       progress?.(`forecast-lab: patch summary ${mutation.patchSummary.join(' | ')}`);
-      const baseline = await runBaselineGate();
       progress?.('forecast-lab: starting candidate gate (structured mutation)');
 
-      const gate = await runGate('candidate', profile, runId, commandRunner, workspace.metadata.rootDir, progress, output);
+      const gate = await runGate('candidate', profile, runId, commandRunner, workspace.metadata.rootDir, progress, output, 'selection');
       return { baseline, gate, mutation };
     };
 
@@ -2341,7 +2402,9 @@ export async function runForecastLab(options: ForecastLabRunOptions): Promise<Fo
   writeJsonArtifact(candidatePath, candidateArtifact);
   progress?.(`forecast-lab: candidate results written to ${candidatePath}`);
 
-  const measuredDecision = decideRun(profile, baseline, candidate);
+  const measuredDecision = structuredMutation
+    ? decideExperiment(profile, baseline, candidate, 'selection')
+    : decideRun(profile, baseline, candidate);
   const decision = skipMutation ? dropSkippedMutation(measuredDecision) : measuredDecision;
   const promotion = !options.diagnosticOnly && decision.decision === 'keep'
     ? buildPendingPromotionState(manifest, manifestPath, now().toISOString())

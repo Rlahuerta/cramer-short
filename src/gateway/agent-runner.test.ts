@@ -9,6 +9,8 @@ import {
   GATEWAY_EXCLUDED_TOOLS,
   denyToolApproval,
 } from './agent-runner.js';
+import { evaluateSuppression } from './heartbeat/suppression.js';
+import { buildSourcesFooter } from '../agent/answer-formatting/sources-footer.js';
 import type { AgentEvent } from '../agent/types.js';
 
 beforeEach(() => {
@@ -81,6 +83,12 @@ describe('sessions Map — bounded LRU eviction', () => {
 });
 
 describe('gateway tool restrictions', () => {
+  it('suppresses an OK heartbeat with an automatic footer but preserves real alerts', () => {
+    const state = { lastMessageText: null, lastMessageAt: null };
+    const footer = buildSourcesFooter(['https://example.com']);
+    expect(evaluateSuppression('HEARTBEAT_OK' + footer, state).shouldSuppress).toBe(true);
+    expect(evaluateSuppression('HEARTBEAT_OK\nAlert!' + footer, state).shouldSuppress).toBe(false);
+  });
   it('excludes local-filesystem, browser, and heartbeat tools for remote senders', () => {
     expect([...GATEWAY_EXCLUDED_TOOLS]).toEqual(
       expect.arrayContaining(['read_file', 'write_file', 'edit_file', 'browser', 'heartbeat']),

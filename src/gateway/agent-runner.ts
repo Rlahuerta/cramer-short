@@ -1,6 +1,6 @@
 import { AgentRunnerController } from '../controllers/agent-runner.js';
 import { InMemoryChatHistory } from '../utils/in-memory-chat-history.js';
-import { HEARTBEAT_OK_TOKEN } from './heartbeat/suppression.js';
+import { isJustOkToken } from './heartbeat/suppression.js';
 import type { AgentEvent, ApprovalDecision } from '../agent/types.js';
 import type { GroupContext } from '../agent/prompts.js';
 
@@ -14,6 +14,7 @@ type SessionState = {
   controller: AgentRunnerController;
   inMemoryChatHistory: InMemoryChatHistory;
   tail: Promise<void>;
+  pending: number;
   eventForwarder: EventForwarder;
 };
 
@@ -38,11 +39,18 @@ const sessions = new Map<string, SessionEntry>();
 function setBoundedSessionEntry(sessionKey: string, entry: SessionEntry): void {
   if (sessions.has(sessionKey)) {
     sessions.delete(sessionKey);
-  } else if (sessions.size >= MAX_SESSIONS) {
-    const oldest = sessions.keys().next();
-    if (!oldest.done) sessions.delete(oldest.value);
   }
   sessions.set(sessionKey, entry);
+  trimSessions(sessionKey);
+}
+
+function trimSessions(protectedKey?: string): void {
+  if (sessions.size <= MAX_SESSIONS) return;
+  for (const [key, entry] of sessions) {
+    if (key === protectedKey || (entry.kind === 'active' && entry.session.pending)) continue;
+    sessions.delete(key);
+    if (sessions.size <= MAX_SESSIONS) break;
+  }
 }
 
 function setBoundedSession(sessionKey: string, session: SessionState): void {
@@ -121,7 +129,8 @@ function getSession(sessionKey: string, model: string, modelProvider: string): S
   const inMemoryChatHistory = new InMemoryChatHistory(model);
   const eventForwarder = new BufferedEventForwarder();
   const controller = new AgentRunnerController(
-    { model, modelProvider, excludeTools: GATEWAY_EXCLUDED_TOOLS },
+    // Persistent memory belongs to the local operator. Remote peers keep only per-session context.
+    { model, modelProvider, memoryEnabled: false, excludeTools: GATEWAY_EXCLUDED_TOOLS },
     inMemoryChatHistory,
     undefined,
     { onEvent: (event) => eventForwarder.forward(event), requestToolApproval: denyToolApproval },
@@ -130,6 +139,7 @@ function getSession(sessionKey: string, model: string, modelProvider: string): S
   const created: SessionState = {
     controller,
     inMemoryChatHistory,
+    pending: 0,
     tail: Promise.resolve(),
     eventForwarder,
   };
@@ -177,17 +187,23 @@ export async function runAgentForMessage(req: AgentRunRequest): Promise<string> 
       }
 
       // Prune HEARTBEAT_OK turns to avoid context pollution.
-      if (req.isHeartbeat && finalAnswer.trim().toUpperCase().includes(HEARTBEAT_OK_TOKEN)) {
+      if (req.isHeartbeat && isJustOkToken(finalAnswer)) {
         session.inMemoryChatHistory.pruneLastTurn();
       }
     } finally {
+      session.controller.loadHistory([]);
+      session.inMemoryChatHistory.trimToRecentTurns();
       session.eventForwarder.clearHandler();
       req.signal?.removeEventListener('abort', abort);
     }
   };
 
   // Serialize per-session turns while allowing cross-session concurrency.
-  session.tail = session.tail.then(run, run);
+  session.pending++;
+  session.tail = session.tail.then(run, run).finally(() => {
+    session.pending--;
+    trimSessions();
+  });
   await session.tail;
   return finalAnswer;
 }

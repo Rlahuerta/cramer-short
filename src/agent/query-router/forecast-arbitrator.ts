@@ -180,7 +180,7 @@ export function shouldForceGoldCombinedForecastTools(query: string, toolCalls: T
   return needsCurrentPriceFetch || needsForecastRun || shouldForceGoldCombinedForecastArbitrator(query, toolCalls);
 }
 
-function inferLeverageFromQuery(query: string): number | null {
+export function inferLeverageFromQuery(query: string): number | null {
   const match = query.match(/\b(\d{1,3}(?:\.\d+)?)\s*x\b/i);
   if (!match) return null;
   const leverage = Number.parseFloat(match[1]!);

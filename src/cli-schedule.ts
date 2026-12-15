@@ -7,6 +7,7 @@
  *   cramer-short schedule run            — run all jobs
  *   cramer-short schedule run <job-id>   — run a specific job
  */
+import { z } from 'zod';
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
@@ -197,6 +198,21 @@ async function loadJobs(options: ScheduleCommandOptions): Promise<ScheduleJob[]>
 
 const KNOWN_JOB_KINDS: ReadonlySet<string> = new Set(['agent', 'forecast_lab', 'replay_label']);
 
+const nonEmpty = z.string().trim().min(1);
+const commonJob = z.object({ id: nonEmpty, description: z.string().optional(), outputFile: nonEmpty.optional() });
+const jobSchemas = {
+  agent: commonJob.extend({ description: z.string(), query: nonEmpty, outputFile: nonEmpty, model: nonEmpty.optional() }),
+  forecast_lab: commonJob.extend({
+    profileId: nonEmpty.optional(), dryRun: z.boolean().optional(), skipMutation: z.boolean().optional(),
+    mutationMode: z.literal('structured').optional(), keepWorktree: z.boolean().optional(),
+    mutator: nonEmpty.optional(), maxIterations: z.number().int().positive().optional(),
+  }),
+  replay_label: commonJob.extend({
+    inputPath: nonEmpty.optional(), outputPath: nonEmpty.optional(), loader: nonEmpty.optional(),
+    labelReportPath: nonEmpty.optional(), benchmarkReportPath: nonEmpty.optional(),
+  }),
+};
+
 function scheduleJobValidationError(value: unknown): string | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return 'each job must be an object';
@@ -208,6 +224,9 @@ function scheduleJobValidationError(value: unknown): string | null {
   if (job.kind !== undefined && (typeof job.kind !== 'string' || !KNOWN_JOB_KINDS.has(job.kind))) {
     return `unknown kind ${JSON.stringify(job.kind)} for job ${JSON.stringify(job.id)}`;
   }
+  const kind = (job.kind ?? 'agent') as keyof typeof jobSchemas;
+  const parsed = jobSchemas[kind].safeParse(job);
+  if (!parsed.success) return `invalid ${parsed.error.issues[0].path.join('.')} for job "${job.id}"`;
   return null;
 }
 
@@ -241,14 +260,6 @@ function assertPathWithinAllowedRoots(resolved: string, allowedOutputRoots: stri
         `  allowed:  ${allowedOutputRoots.join(', ')}`,
     );
   }
-}
-
-function assertReplayLabelInputPathAllowed(inputPath: string, options: ScheduleCommandOptions): void {
-  const { homeDir, cwd, allowedOutputRoots } = getPaths(options);
-  const expanded = inputPath.replace(/^~(?=$|\/)/, homeDir);
-  const resolved = resolve(cwd, expanded);
-
-  assertPathWithinAllowedRoots(resolved, allowedOutputRoots);
 }
 
 async function runAgentJob(job: AgentScheduleJob, options: ScheduleCommandOptions): Promise<void> {
@@ -323,8 +334,7 @@ async function runReplayLabelJob(job: ReplayLabelScheduleJob, options: ScheduleC
   const log = options.log ?? console.log;
   const now = options.now ?? (() => new Date());
   const loaderMode = job.loader ?? 'fixture';
-  const inputPath = job.inputPath ?? DEFAULT_ARBITER_REPLAY_CACHE_BUNDLES_PATH;
-  assertReplayLabelInputPathAllowed(inputPath, options);
+  const inputPath = resolveOutputPath(job.inputPath ?? DEFAULT_ARBITER_REPLAY_CACHE_BUNDLES_PATH, options);
   const outputPath = resolveOutputPath(job.outputPath ?? DEFAULT_ARBITER_REPLAY_LABELED_PATH, options);
   const labelReportPath = resolveOutputPath(
     job.labelReportPath ?? toReplayLabelBatchReportPath(outputPath),
@@ -338,8 +348,8 @@ async function runReplayLabelJob(job: ReplayLabelScheduleJob, options: ScheduleC
   if (summaryOutputPath) {
     assertNoCanonicalPathCollision(
       'schedule replay-label',
-      'the summary output file must not overwrite the labeled output file.',
-      { outputPath, outputFile: summaryOutputPath },
+      'all replay inputs and outputs must differ.',
+      { inputPath, outputPath, labelReportPath, benchmarkReportPath, outputFile: summaryOutputPath },
     );
   }
   if (loaderMode !== 'fixture' && !loaderMode.startsWith('local:')) {

@@ -38,6 +38,15 @@ const baseReq = {
 };
 
 describe('sessions LRU eviction', () => {
+  it('keeps queued sessions during eviction and disables personal memory for remote turns', async () => {
+    const turn = runAgentForMessage({ ...baseReq, sessionKey: 'busy' });
+    for (let i = 0; i < MAX_SESSIONS; i++) _addSessionForTest(`new-${i}`);
+    await turn;
+    expect(_hasSessionForTest('busy')).toBe(true);
+    const controller = controllerSpies[3]!.mock.contexts.at(-1) as unknown as { agentConfig: { memoryEnabled: boolean } };
+    expect(controller.agentConfig.memoryEnabled).toBe(false);
+  });
+
   it('creates a session on first call and increments count', async () => {
     await runAgentForMessage({ ...baseReq, sessionKey: 'alice' });
     expect(getSessionCount()).toBe(1);

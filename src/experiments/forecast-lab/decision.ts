@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { ForecastLabProfile } from './profiles.js';
 import type { ForecastLabDecision } from './types.js';
 
@@ -12,6 +13,57 @@ export interface ForecastLabDecisionSummary {
   readonly decision: ForecastLabDecision;
   readonly reason: string;
   readonly metrics: readonly ForecastLabMetricEvaluation[];
+}
+
+const rate = z.number().min(0).max(1);
+const panelMetrics = z.object({
+  seed: z.number().int(),
+  fixtureHash: z.string().regex(/^[a-f0-9]{64}$/),
+  window: z.enum(['selection', 'validation']),
+  panel: z.array(z.tuple([z.number().int(), rate])).min(24),
+  accuracy: rate,
+  coverage: rate,
+});
+
+/** Compare matched origin means, keeping concurrent assets and horizons together. */
+export function checkPairedScores(
+  decision: ForecastLabDecisionSummary,
+  window: 'selection' | 'validation',
+  baseline: unknown,
+  candidate: unknown,
+): ForecastLabDecisionSummary {
+  if (decision.decision !== 'keep') return decision;
+  const drop = (reason: string): ForecastLabDecisionSummary => ({ ...decision, decision: 'drop', reason });
+  const a = panelMetrics.safeParse(baseline);
+  const b = panelMetrics.safeParse(candidate);
+  if (!a.success || !b.success) return drop('Missing or insufficient paired walk-forward observations.');
+  if (a.data.window !== window || b.data.window !== window ||
+      a.data.seed !== b.data.seed || a.data.fixtureHash !== b.data.fixtureHash) {
+    return drop('Benchmark window, fixture or random seed mismatch.');
+  }
+  const rows = a.data.panel;
+  if (rows.length !== b.data.panel.length || rows.some(([t], i) =>
+    t !== b.data.panel[i][0] || (i > 0 && t <= rows[i - 1][0]))) {
+    return drop('Walk-forward origins differ.');
+  }
+  const n = rows.length;
+  const deltas = rows.map(([, loss], i) => b.data.panel[i][1] - loss);
+  const mean = deltas.reduce((sum, d) => sum + d, 0) / n;
+  // Newey-West variance with five lags for 30-day outcomes sampled every five sessions.
+  let variance = 0;
+  for (let lag = 0; lag < 6; lag++) {
+    for (let i = lag; i < n; i++) {
+      variance += (lag ? 2 * (1 - lag / 6) : 1) * (deltas[i] - mean) * (deltas[i - lag] - mean);
+    }
+  }
+  const upper = mean + 1.96 * Math.sqrt(Math.max(0, variance)) / n;
+  const improved = upper < 0 && b.data.accuracy >= a.data.accuracy && b.data.coverage >= 0.85;
+  const loss = rows.reduce((sum, row) => sum + row[1], 0) / n;
+  return {
+    decision: improved ? 'keep' : 'drop',
+    reason: `Paired Brier delta upper 95% bound ${upper.toFixed(6)} across ${n} origins. Require a negative bound, no accuracy loss and coverage >= 85%.`,
+    metrics: [...decision.metrics, { name: 'pairedBrier', baseline: loss, candidate: loss + mean, delta: mean }],
+  };
 }
 
 function getPathNumber(root: unknown, path: string): number | undefined {

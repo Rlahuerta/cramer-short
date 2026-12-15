@@ -139,6 +139,8 @@ export interface ForecastLabRunManifest {
   profileId: string;
   targetSubsystem: string;
   baselineCommit?: string;
+  /** SHA-256 of all mutable files after applying the complete lineage. */
+  candidateHash?: string;
   candidateBranch: string;
   allowedGlobs: string[];
   routingContext?: ForecastLabRoutingContext;

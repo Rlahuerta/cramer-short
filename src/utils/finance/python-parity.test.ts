@@ -20,6 +20,14 @@ describe('python-parity execution gate', () => {
   });
 });
 
+test('preserves multibyte output split across Python writes', async () => {
+  const mod = (await import(freshModulePath + '-output')) as typeof import('./python-parity.js');
+  if (!mod.pythonParityAvailable()) return;
+  mod.enablePythonParity();
+  const text = await mod.runPython('import os,time; os.write(1,bytes([226])); time.sleep(.1); os.write(1,bytes([130,172]))');
+  expect(text).toBe('€');
+}, 30_000);
+
 describe('pythonParityAvailable', () => {
   let fakeHome: string;
 
