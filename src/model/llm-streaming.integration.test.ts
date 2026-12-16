@@ -162,8 +162,8 @@ describe('isThinkingModel — cloud model classification', () => {
     expect(isThinkingModel('ollama:gpt-oss:120b-cloud')).toBe(false);
   });
 
-  it('nomic-embed-text is NOT classified as thinking', () => {
-    expect(isThinkingModel('ollama:nomic-embed-text:latest')).toBe(false);
+  it('custom-embed-model is NOT classified as thinking', () => {
+    expect(isThinkingModel('ollama:custom-embed-model')).toBe(false);
   });
 });
 

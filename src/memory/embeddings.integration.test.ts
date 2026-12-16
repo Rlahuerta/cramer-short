@@ -38,14 +38,14 @@ describe('createEmbeddingClient — provider resolution', () => {
     expect(client!.provider).toBe('ollama');
   });
 
-  it('provider=ollama uses default nomic-embed-text model', () => {
+  it('provider=ollama uses default qwen3-embedding:0.6b model', () => {
     const client = createEmbeddingClient({ provider: 'ollama' });
-    expect(client!.model).toBe('nomic-embed-text');
+    expect(client!.model).toBe('qwen3-embedding:0.6b');
   });
 
   it('provider=ollama accepts a custom model override', () => {
-    const client = createEmbeddingClient({ provider: 'ollama', model: 'mxbai-embed-large' });
-    expect(client!.model).toBe('mxbai-embed-large');
+    const client = createEmbeddingClient({ provider: 'ollama', model: 'custom-embed-model' });
+    expect(client!.model).toBe('custom-embed-model');
   });
 
   it('provider=auto resolves to ollama when only OLLAMA_BASE_URL is set', () => {

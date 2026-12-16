@@ -117,21 +117,12 @@ describe('getOllamaModels — expected models on this machine', () => {
     expect(models).toContain('deepseek-v4.1-flash:cloud');
   });
 
-  integrationIt('mxbai-embed-large:latest is available (embedding model)', () => {
-    if (skipWhenOllamaUnreachable(preflight, 'mxbai-embed-large:latest is available (embedding model)')) return;
-    if (!hasModel('mxbai-embed-large')) {
+  integrationIt('qwen3-embedding:0.6b is available (required for memory embeddings)', () => {
+    if (skipWhenOllamaUnreachable(preflight, 'qwen3-embedding:0.6b is available (required for memory embeddings)')) return;
+    if (!hasModel('qwen3-embedding:0.6b')) {
       expect(true).toBe(true);
       return;
     }
-    expect(models).toContain('mxbai-embed-large:latest');
-  });
-
-  integrationIt('nomic-embed-text is available (required for memory embeddings)', () => {
-    if (skipWhenOllamaUnreachable(preflight, 'nomic-embed-text is available (required for memory embeddings)')) return;
-    if (!hasModel('nomic-embed-text')) {
-      expect(true).toBe(true);
-      return;
-    }
-    expect(models.filter((m: string) => m.includes('nomic-embed-text')).length).toBeGreaterThan(0);
+    expect(models.filter((m: string) => m.includes('qwen3-embedding:0.6b')).length).toBeGreaterThan(0);
   });
 });

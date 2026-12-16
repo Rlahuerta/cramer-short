@@ -6,7 +6,7 @@ import { getEnv, getEnvOrDefault, hasEnv } from '../utils/env.js';
 
 const DEFAULT_OPENAI_MODEL = 'text-embedding-3-small';
 const DEFAULT_GEMINI_MODEL = 'gemini-embedding-001';
-const DEFAULT_OLLAMA_MODEL = 'nomic-embed-text';
+const DEFAULT_OLLAMA_MODEL = 'qwen3-embedding:0.6b';
 const EMBEDDING_BATCH_SIZE = 64;
 
 type ResolvedProvider = Exclude<EmbeddingProviderId, 'auto' | 'none'>;
