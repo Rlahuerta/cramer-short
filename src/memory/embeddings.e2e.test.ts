@@ -6,13 +6,11 @@
  *
  * Requires:
  *   - Ollama running on http://127.0.0.1:11434
- *   - nomic-embed-text:latest downloaded
- *   - mxbai-embed-large:latest downloaded
+ *   - qwen3-embedding:0.6b downloaded
+ *   - llama3.2:1b available (E2E_MODEL preflight chat model)
  *
  * Run with:
- *   bun run test:e2e
- *   # or directly:
- *   RUN_E2E=1 bun test src/memory/embeddings.e2e.test.ts
+ *   E2E_PREFLIGHT_TIMEOUT_MS=120000 E2E_MODEL=ollama:llama3.2:1b RUN_E2E=1 bun test --path-ignore-patterns= src/memory/embeddings.e2e.test.ts
  */
 
 import { beforeEach, describe, expect } from 'bun:test';
@@ -63,15 +61,17 @@ describe('createEmbeddingClient — live Ollama embeddings', () => {
   );
 
   e2eIt(
-    'embedSingleQuery with mxbai-embed-large returns a non-empty vector',
+    'embedSingleQuery with qwen3-embedding:0.6b returns a 1024-dimensional vector',
     async () => {
-      const largeClient = createEmbeddingClient({
+      const qwenClient = createEmbeddingClient({
         provider: 'ollama',
-        model: 'mxbai-embed-large',
+        model: 'qwen3-embedding:0.6b',
       });
-      const vector = await embedSingleQuery(largeClient, 'financial analysis');
+      const vector = await embedSingleQuery(qwenClient, 'financial analysis');
       expect(vector).not.toBeNull();
-      expect(vector!.length).toBeGreaterThan(0);
+      expect(Array.isArray(vector)).toBe(true);
+      expect(vector!.length).toBe(1024);
+      expect(vector!.every((v) => typeof v === 'number')).toBe(true);
     },
     30_000,
   );

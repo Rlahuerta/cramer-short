@@ -164,7 +164,7 @@ Set an embedding provider in your environment:
 # .env
 OPENAI_API_KEY=sk-...          # enables OpenAI embeddings (text-embedding-3-small)
 # or
-OLLAMA_BASE_URL=http://...     # enables Ollama embeddings (nomic-embed-text)
+OLLAMA_BASE_URL=http://...     # enables Ollama embeddings (qwen3-embedding:0.6b)
 ```
 
 Memory is disabled by default when no embedding provider is configured.
