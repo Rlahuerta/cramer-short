@@ -41,6 +41,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+decline = [
+    "exchange-calendars==4.13.4",
+    "scikit-learn",
+    "curl-cffi",
+]
 dev = [
   "pytest",
   "pytest-cov",
