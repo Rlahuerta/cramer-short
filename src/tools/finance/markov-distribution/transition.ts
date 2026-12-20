@@ -4,6 +4,7 @@
 
 import {
   NUM_STATES,
+  REGIME_STATES,
   STATE_INDEX,
   resolveForecastLabMarkovParameterDefaults,
   type RegimeState,
@@ -91,6 +92,14 @@ export const FORECAST_TRANSITION_PRIOR_STRENGTH = 100;
 
 export function estimateForecastTransitionMatrix(states: RegimeState[]): TransitionMatrix {
   return estimateTransitionMatrix(states, FORECAST_TRANSITION_PRIOR_STRENGTH / NUM_STATES, 30, 1);
+}
+
+/** Backtest alternatives for detected breaks. Keep short samples and the live default sticky. */
+export function breakMatrix(states: RegimeState[], policy?: 'frequency' | 'refit'): TransitionMatrix {
+  if (!policy || states.length < 30) return buildDefaultMatrix();
+  if (policy === 'refit') return estimateForecastTransitionMatrix(states);
+  const rates = REGIME_STATES.map(state => states.filter(s => s === state).length / states.length);
+  return REGIME_STATES.map(() => [...rates]);
 }
 
 export function estimateConditionalTransitionMatrices(

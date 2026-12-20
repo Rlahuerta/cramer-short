@@ -16,7 +16,7 @@ from research.models.markov.core import FORECAST_DRIFT_SHRINK, REGIME_STATES, Re
 from research.models.markov.forecast import _compute_horizon_drift_vol, _compute_terminal_state_weights
 from research.models.markov.regime import classify_regime_series, compute_start_state_mixture, estimate_regime_stats
 from research.models.markov.transition import (
-    _default_matrix, detect_structural_break, estimate_forecast_transition_matrix,
+    break_matrix, detect_structural_break, estimate_forecast_transition_matrix,
     estimate_conditional_transition_matrices,
 )
 from research.models.meta_regime import MetaRegimeDetector
@@ -51,6 +51,7 @@ def compute_validation_r2_os(
     use_conditional_transitions: bool = False,
     use_start_mixture: bool = False,
     break_threshold: float = 0.05,
+    break_policy: str | None = None,
 ) -> dict:
     """Benchmark-relative R² of the price-only Markov arm on training-only fits."""
     decay = transition_decay_override if transition_decay_override is not None else 0.97
@@ -59,7 +60,7 @@ def compute_validation_r2_os(
         if estimate_train_matrix is not None:
             return estimate_train_matrix(states)
         if detect_structural_break(states, break_threshold, decay_rate=decay)["detected"]:
-            return _default_matrix()
+            return break_matrix(states, break_policy)
         if use_conditional_transitions:
             env = MetaRegimeDetector().fit(np.expm1(log_history))
             return estimate_conditional_transition_matrices(

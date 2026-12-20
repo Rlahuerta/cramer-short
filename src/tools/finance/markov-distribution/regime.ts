@@ -226,10 +226,8 @@ export function computeEnsembleSignal(prices: number[]): EnsembleSignal {
 /**
  * Compute empirical P(up | regime) for each regime state from historical data.
  *
- * For each day where regime=R, look forward `horizon` days and check if the
- * cumulative return was positive. This gives the ACTUAL frequency of "up"
- * outcomes following each regime — much more accurate than the lossy
- * regime → mean return → Student-t survival mapping.
+ * Use the original closes for exact ties when available. With only log returns,
+ * the cumulative log sign is the best available approximation.
  *
  * Weight these forward rates by the current state posterior.
  */
@@ -238,7 +236,20 @@ export function computeRegimeUpRates(
   logReturns: number[],
   horizon: number,
   decayRate?: number,
+  prices?: readonly number[],
 ): Record<RegimeState, number> {
+  return computeGainRates(regimeSeq, logReturns, horizon, decayRate, prices).rates;
+}
+
+/** Unconditional and conditional gain rates share the same eligible starts and weights. */
+export function computeGainRates(
+  regimeSeq: RegimeState[],
+  logReturns: number[],
+  horizon: number,
+  decayRate?: number,
+  prices?: readonly number[],
+) {
+  if (prices && prices.length !== logReturns.length + 1) throw new Error('Gain prices must align with returns');
   const counts: Record<RegimeState, { up: number; total: number }> = {
     bull: { up: 0, total: 0 },
     bear: { up: 0, total: 0 },
@@ -253,19 +264,17 @@ export function computeRegimeUpRates(
   const maxStart = Math.min(regimeSeq.length, logReturns.length) - horizon;
   for (let i = 0; i < maxStart; i++) {
     const regime = regimeSeq[i];
-    // Cumulative log return over next `horizon` days (starts at i+1 — future returns only)
-    let cumLogReturn = 0;
-    for (let j = i + 1; j <= i + horizon; j++) {
-      cumLogReturn += logReturns[j];
-    }
-
     // Bounded exponential weighting: recent observations get more weight
     const weight = decayRate !== undefined
       ? Math.pow(decayRate, maxStart - 1 - i)
       : 1;
 
     counts[regime].total += weight;
-    if (cumLogReturn > 0) counts[regime].up += weight;
+    // State i ends at close i+1. Summing logs can turn an exact round trip into a gain.
+    const up = prices
+      ? prices[i + 1 + horizon] > prices[i + 1]
+      : logReturns.slice(i + 1, i + 1 + horizon).reduce((sum, r) => sum + r, 0) > 0;
+    if (up) counts[regime].up += weight;
   }
 
   const result = {} as Record<RegimeState, number>;
@@ -274,5 +283,7 @@ export function computeRegimeUpRates(
       ? counts[state].up / counts[state].total
       : 0.5; // no data → uninformative
   }
-  return result;
+  const total = REGIME_STATES.reduce((sum, state) => sum + counts[state].total, 0);
+  const up = REGIME_STATES.reduce((sum, state) => sum + counts[state].up, 0);
+  return { rates: result, pooled: total ? up / total : 0.5 };
 }

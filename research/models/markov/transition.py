@@ -114,6 +114,18 @@ def estimate_forecast_transition_matrix(states: list[RegimeState]) -> np.ndarray
     return estimate_transition_matrix(states, FORECAST_TRANSITION_PRIOR_STRENGTH / NUM_STATES, 30, 1.0)
 
 
+def break_matrix(states: list[RegimeState], policy: str | None = None) -> np.ndarray:
+    """Mirror breakMatrix on the supplied fit only. Callers opt in for non-BTC replays."""
+    if policy not in (None, "frequency", "refit"):
+        raise ValueError(f"Unknown break policy {policy}")
+    if policy is None or len(states) < 30:
+        return _default_matrix()
+    if policy == "refit":
+        return estimate_forecast_transition_matrix(states)
+    weights = np.bincount([STATE_INDEX[s] for s in states], minlength=NUM_STATES) / len(states)
+    return np.tile(weights, (NUM_STATES, 1))
+
+
 def estimate_conditional_transition_matrices(
     regime_sequence: list[RegimeState],
     environment_sequence: list[str],

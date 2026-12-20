@@ -571,3 +571,15 @@ describe('analytical 2-state Markov verification', () => {
     expect(computed).toBeCloseTo(analyticalRho, 1);
   });
 });
+
+it('uses only supplied state frequencies for the break intervention, preserving sparse defaults', async () => {
+  const { breakMatrix } = await import('./transition.js');
+  const states: RegimeState[] = Array.from({ length: 60 }, (_, i) => i % 2 ? 'bull' : 'bear');
+  expect(breakMatrix(states, 'frequency')).toEqual(Array(3).fill([.5, .5, 0]));
+  expect(breakMatrix(states, 'refit')).toEqual(estimateForecastTransitionMatrix(states));
+  expect(breakMatrix(states.slice(0,29), 'frequency')).toEqual(buildDefaultMatrix());
+  expect(breakMatrix(states)).toEqual(buildDefaultMatrix());
+  const rows = breakMatrix(states, 'frequency');
+  rows[0][0] = 0;
+  expect(rows[1][0]).toBe(.5);
+});

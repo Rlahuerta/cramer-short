@@ -152,6 +152,13 @@ async function runTicker(ticker: string, dir: string): Promise<void> {
       ...cell.config, ticker, prices: closes, horizon, warmup: cell.maxHistoryPrices, stride: 1,
       maxHistoryPrices: cell.maxHistoryPrices, randomState: 42,
     });
+    const start = cell.maxHistoryPrices;
+    if (result.errors.length || result.steps.length !== closes.length - horizon - start ||
+        result.steps.some((s, i) => s.t !== start + i || s.realizedPrice !== closes[s.t + horizon]
+          || s.actualBinary !== Number(closes[s.t + horizon] > closes[s.t])
+          || !(s.predictedProb >= 0 && s.predictedProb <= 1))) {
+      throw new Error(`Incomplete or invalid replay for ${ticker} h=${horizon}: ${JSON.stringify(result.errors[0])}`);
+    }
     for (const s of result.steps) {
       rows.push({
         ticker, horizon, t: s.t, date: dates[s.t], p: s.predictedProb, y: s.actualBinary as 0 | 1, rec: s.recommendation,

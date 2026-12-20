@@ -73,6 +73,7 @@ def compute_regime_up_rates(
     log_returns: np.ndarray | list[float],
     horizon: int,
     decay_rate: float | None = None,
+    prices: np.ndarray | list[float] | None = None,
 ) -> dict[RegimeState, float]:
     """Compute empirical P(up | regime) for each regime state from historical data.
 
@@ -97,6 +98,9 @@ def compute_regime_up_rates(
     decay_rate : float or None
         Exponential decay factor.  When provided, recent observations are
         weighted more heavily: ``weight = decay_rate^(max_start - 1 - i)``.
+    prices : sequence of float or None
+        Original closes including the initial price. Prefer endpoints to avoid
+        log-sum rounding on exact ties. Without closes, use the cumulative log sign.
 
     Returns
     -------
@@ -121,6 +125,8 @@ def compute_regime_up_rates(
     >>> rates["bull"]  # the two complete forward windows sum to 0 and -0.01
     0.0
     """
+    if prices is not None and len(prices) != len(log_returns) + 1:
+        raise ValueError("Gain prices must align with returns")
     log_ret = np.asarray(log_returns, dtype=float)
     max_start = min(len(regime_seq), len(log_ret)) - horizon
 
@@ -132,8 +138,9 @@ def compute_regime_up_rates(
 
     for i in range(max(0, max_start)):
         regime = regime_seq[i]
-        # Cumulative log return over the next `horizon` days (future returns only)
-        cum_log_return = float(np.sum(log_ret[i + 1 : i + 1 + horizon]))
+        # Exact endpoints protect flat prices. Log-only callers retain the legacy sum.
+        up = (prices[i + 1 + horizon] > prices[i + 1] if prices is not None
+              else np.sum(log_ret[i + 1 : i + 1 + horizon]) > 0)
 
         # Bounded exponential weighting: recent observations get more weight
         weight = (
@@ -143,7 +150,7 @@ def compute_regime_up_rates(
         )
 
         counts[regime]["total"] += weight
-        if cum_log_return > 0:
+        if up:
             counts[regime]["up"] += weight
 
     return {

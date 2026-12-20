@@ -9,8 +9,8 @@
 ## Quick Answer
 
 **The model has no measured directional edge.** Over 2021–2025 its BUY/SELL calls were right **55.6%** of the time,
-**3.9pp less** than always calling "up" on the same days (59.6%, 95% CI of the gap [−4.6, −3.4]pp). No ticker and no
-horizon from 5 to 30 days beat always calling "up", and none beat a coin flip on Brier score. Because the model calls
+**4.0pp less** than always calling "up" on the same days (59.6%, 95% CI of the gap [−4.6, −3.4]pp). No ticker and horizon
+pair showed a statistically reliable advantage on either accuracy or Brier score. Because the model calls
 "up" most of the time, its hit rate tracks the market: about 60% in rising years, about 40% in the 2022 decline.
 
 **Use it for:**
@@ -28,15 +28,20 @@ horizon from 5 to 30 days beat always calling "up", and none beat a coin flip on
 
 ## Measured Accuracy
 
+These are internal price-only recommendations before the tool filters its output.
+A SELL counts as correct when the closing price falls or stays flat. See the
+[replay results](markov-directional-performance-results.md) for the full 1–30 step
+comparison and the calls the tool would actually have shown.
+
 All tickers and horizons pooled, by period (traded = BUY/SELL calls; Brier against a coin flip's 0.25, lower is better):
 
 | Period | Up-moves | Model hit rate | Always "up" | Gap [95% CI] | Brier − 0.25 [95% CI] |
 |--------|----------|----------------|-------------|--------------|-----------------------|
-| 2021 | 63% | 60.4% | 63.2% | −2.7pp [−3.5, −2.0] | −0.0065 [−0.0111, −0.0007] |
-| 2022 (decline) | 43% | 40.2% | 42.6% | −2.4pp [−4.8, −0.2] | +0.0143 [+0.0124, +0.0166] |
-| 2023 | 63% | 55.6% | 62.9% | −7.4pp [−8.4, −6.4] | +0.0022 [−0.0017, +0.0061] |
-| 2024–25 | 64% | 61.1% | 64.3% | −3.3pp [−4.0, −2.7] | −0.0108 [−0.0133, −0.0075] |
-| **All** | 59% | **55.6%** | **59.6%** | **−3.9pp** [−4.6, −3.4] | −0.0018 [−0.0037, +0.0002] |
+| 2021 | 63% | 60.4% | 63.2% | −2.8pp [−3.5, −2.0] | −0.0065 [−0.0111, −0.0006] |
+| 2022 (decline) | 43% | 40.2% | 42.6% | −2.4pp [−4.8, −0.2] | +0.0143 [+0.0123, +0.0166] |
+| 2023 | 63% | 55.6% | 63.0% | −7.4pp [−8.4, −6.4] | +0.0022 [−0.0017, +0.0061] |
+| 2024–25 | 64% | 61.1% | 64.4% | −3.3pp [−4.0, −2.7] | −0.0108 [−0.0133, −0.0075] |
+| **All** | 59% | **55.6%** | **59.6%** | **−4.0pp** [−4.6, −3.4] | −0.0018 [−0.0037, +0.0002] |
 
 The probabilities beat a coin flip in 2021 and 2024–25 and were worse than one in the 2022 decline.
 
@@ -50,13 +55,13 @@ The probabilities beat a coin flip in 2021 and 2024–25 and were worse than one
 | VTI | −4.7 to −2.7pp | −0.021 to −0.001 | — |
 | DIA | −7.3 to −1.7pp | −0.000 to +0.005 | 14d (vs always "up") |
 | GLD | −7.2 to −1.5pp | −0.012 to −0.003 | 14d, 20d, 30d (vs always "up") |
-| IAU | −7.5 to −0.1pp | −0.011 to −0.002 | 14d, 20d, 30d (vs always "up") |
+| IAU | −7.5 to −0.3pp | −0.011 to −0.002 | 14d, 20d, 30d (vs always "up") |
 | MSFT | −5.4 to −1.9pp | +0.000 to +0.005 | 5d (vs always "up") |
 | NVDA | −3.5 to −1.3pp | −0.018 to −0.004 | 5d, 7d (vs always "up") |
 | GOOGL | −4.8 to −1.8pp | −0.015 to +0.002 | — |
 | AMZN | −8.0 to −1.7pp | +0.001 to +0.018 | 20d (vs always "up") |
-| AAPL | −7.1 to −1.6pp | −0.003 to +0.015 | 7d, 30d (vs always "up") |
-| TSLA | −6.9 to +0.0pp | +0.004 to +0.019 | 14d (vs always "up") and 7d, 10d (vs a coin flip) |
+| AAPL | −6.9 to −1.6pp | −0.003 to +0.015 | 7d (vs always "up") |
+| TSLA | −6.9 to +0.1pp | +0.004 to +0.019 | 14d (vs always "up") and 7d, 10d (vs a coin flip) |
 | BTC-USD | −5.7 to −2.9pp | +0.005 to +0.011 | 5d, 10d (vs always "up") and 5d, 10d (vs a coin flip) |
 
 No cell's CI cleared zero in the model's favour. Earlier versions of this guide listed "confirmed" assets and horizons

@@ -9,6 +9,7 @@
  *   bun run src/tools/finance/backtest/live-config-benchmark.ts compare <base.json> <candidate.json>
  */
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { getBtcShortHorizonLivePolicy } from '../markov-distribution/live-policies.js';
 import { mulberry32, type BacktestRecommendation } from './metrics.js';
 import { walkForward, type WalkForwardConfig } from './walk-forward.js';
@@ -87,6 +88,17 @@ export async function runLiveConfigBenchmark(
   cells: BenchmarkCellSpec[] = liveBenchmarkCells(),
 ): Promise<BenchmarkRun> {
   const closes = prices ?? await loadFixtureCloses();
+  const expected = cells.map(({ ticker, horizon, maxHistoryPrices }) => {
+    const series = closes[ticker];
+    if (!series) throw new Error(`no prices for ${ticker}`);
+    const steps = [];
+    for (let t = maxHistoryPrices; t + horizon < series.length; t += STRIDE) {
+      steps.push([t, Number(series[t + horizon] > series[t])]);
+    }
+    return [ticker, horizon, STRIDE, steps];
+  });
+  const schedule = digest(expected);
+  const snapshot = digest(cells.map(c => closes[c.ticker]));
   const runCells: BenchmarkCell[] = [];
   for (const spec of cells) {
     const tickerPrices = closes[spec.ticker];
@@ -114,7 +126,9 @@ export async function runLiveConfigBenchmark(
       })),
     });
   }
-  return { label, generatedAt: new Date().toISOString(), cells: runCells };
+  const run = { label, generatedAt: new Date().toISOString(), cells: runCells, schedule, snapshot };
+  validateRun(run);
+  return run;
 }
 
 async function loadFixtureCloses(): Promise<Record<string, number[]>> {
@@ -128,6 +142,9 @@ export interface BenchmarkRun {
   label: string;
   generatedAt: string;
   cells: BenchmarkCell[];
+  /** Older snapshots lack the independently generated schedule and input hashes. */
+  schedule?: string;
+  snapshot?: string;
 }
 
 export type BenchmarkVerdict = 'improvement' | 'no-harm' | 'harm';
@@ -150,11 +167,42 @@ const MAX_ABSTAIN_RATE_INCREASE = 0.02;
 
 const cellKey = (cell: { ticker: string; horizon: number }) => `${cell.ticker}|${cell.horizon}`;
 
+const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+
+function validateRun(run: BenchmarkRun): void {
+  const seen = new Set<string>();
+  const observed = run.cells.map(cell => {
+    const key = cellKey(cell);
+    if (seen.has(key)) throw new Error(`duplicate cell ${key}`);
+    seen.add(key);
+    if ((cell.errors ?? 0) !== 0 || !Number.isInteger(cell.stride) || cell.stride < 1) {
+      throw new Error(`failed forecasts or invalid stride for ${key}`);
+    }
+    const keys = cell.steps.map(({ t, actualBinary, predictedProb, recommendation }, i) => {
+      if (!Number.isInteger(t) || t < 0 || (i > 0 && t !== cell.steps[i - 1].t + cell.stride)
+          || ![0, 1].includes(actualBinary) || !Number.isFinite(predictedProb)
+          || predictedProb < 0 || predictedProb > 1 || !['BUY', 'SELL', 'HOLD'].includes(recommendation)) {
+        throw new Error(`invalid step in ${key} at t=${t}`);
+      }
+      return [t, actualBinary];
+    });
+    return [cell.ticker, cell.horizon, cell.stride, keys];
+  });
+  if (run.schedule !== undefined && digest(observed) !== run.schedule) {
+    throw new Error('benchmark origins or labels disagree with input schedule');
+  }
+}
+
 export function compareBenchmarkRuns(
   base: BenchmarkRun,
   candidate: BenchmarkRun,
   { nResamples = 2000, seed = 7 }: { nResamples?: number; seed?: number } = {},
 ): PairedComparison {
+  validateRun(base);
+  validateRun(candidate);
+  if (base.snapshot !== undefined && candidate.snapshot !== undefined && base.snapshot !== candidate.snapshot) {
+    throw new Error('price snapshots differ');
+  }
   const candidateCells = new Map(candidate.cells.map((cell) => [cellKey(cell), cell]));
   const baseKeys = new Set(base.cells.map(cellKey));
   for (const key of candidateCells.keys()) {
@@ -167,12 +215,13 @@ export function compareBenchmarkRuns(
   for (const baseCell of base.cells) {
     const candidateCell = candidateCells.get(cellKey(baseCell));
     if (!candidateCell) throw new Error(`candidate run has no cell ${cellKey(baseCell)}`);
+    if (candidateCell.stride !== baseCell.stride) throw new Error(`stride mismatch for ${cellKey(baseCell)}`);
     if (candidateCell.steps.length !== baseCell.steps.length) {
       throw new Error(`cell ${cellKey(baseCell)}: ${baseCell.steps.length} vs ${candidateCell.steps.length} steps`);
     }
     const deltas = baseCell.steps.map((baseStep, i) => {
       const candidateStep = candidateCell.steps[i];
-      if (candidateStep.t !== baseStep.t) {
+      if (candidateStep.t !== baseStep.t || candidateStep.actualBinary !== baseStep.actualBinary) {
         throw new Error(`cell ${cellKey(baseCell)}: step t=${baseStep.t} vs t=${candidateStep.t}`);
       }
       if (baseStep.recommendation === 'HOLD') baseHolds++;

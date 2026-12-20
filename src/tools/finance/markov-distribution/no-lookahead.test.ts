@@ -43,7 +43,7 @@ describe('Markov walk-forward no-look-ahead regression lock', () => {
     const warmup = 120;
     const stride = 10;
     const clean = prices();
-    const corruptFrom = 320;
+    const corruptFrom = 315;
     const corrupted = [...clean];
     for (let i = corruptFrom; i < corrupted.length; i++) {
       corrupted[i] *= 100;
@@ -68,6 +68,12 @@ describe('Markov walk-forward no-look-ahead regression lock', () => {
     expect(tainted.errors).toEqual([]);
 
     const taintedByT = new Map(tainted.steps.map(step => [step.t, step]));
+    const pending = base.steps.find(s => s.t < corruptFrom && s.t + horizon >= corruptFrom)!;
+    const changed = taintedByT.get(pending.t)!;
+    expect(changed.realizedPrice).not.toBe(pending.realizedPrice);
+    expect(changed.predictedProb).toBe(pending.predictedProb);
+    expect(changed.forecastDistribution).toEqual(pending.forecastDistribution);
+    expect(changed.recommendation).toBe(pending.recommendation);
     const safeSteps = base.steps.filter(step => step.t + horizon < corruptFrom && taintedByT.has(step.t));
     expect(safeSteps.length).toBeGreaterThan(0);
 

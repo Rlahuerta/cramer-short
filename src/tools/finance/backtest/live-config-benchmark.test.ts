@@ -36,6 +36,31 @@ function shiftTowardOutcome(steps: BenchmarkStep[], by: number): BenchmarkStep[]
 const base = makeRun('base', [makeCell('SPY', 7, baselineSteps()), makeCell('BTC-USD', 14, baselineSteps(40, 1))]);
 
 describe('compareBenchmarkRuns', () => {
+  it('rejects a shared hole in a legacy run without an independent schedule', () => {
+    const gap = structuredClone(base);
+    gap.cells[0].steps.splice(12, 1);
+    expect(() => compareBenchmarkRuns(gap, gap)).toThrow();
+  });
+
+  it('rejects duplicate keys, failed forecasts and invalid inputs in either arm', () => {
+    for (const corrupt of [
+      (c: BenchmarkCell) => { c.errors = 1; },
+      (c: BenchmarkCell) => { c.stride = 2; },
+      (c: BenchmarkCell) => { c.steps[1].t = c.steps[0].t; },
+      (c: BenchmarkCell) => { c.steps[0].actualBinary = 0; },
+      (c: BenchmarkCell) => { c.steps[0].predictedProb = NaN; },
+      (c: BenchmarkCell) => { c.steps[0].predictedProb = 1.01; },
+    ]) {
+      const bad = structuredClone(base);
+      corrupt(bad.cells[0]);
+      expect(() => compareBenchmarkRuns(base, bad)).toThrow();
+      expect(() => compareBenchmarkRuns(bad, base)).toThrow();
+    }
+    const duplicate = makeRun('duplicate', [...base.cells, base.cells[0]]);
+    expect(() => compareBenchmarkRuns(duplicate, base)).toThrow();
+    expect(() => compareBenchmarkRuns(base, duplicate)).toThrow();
+  });
+
   it('reports no change and no harm for identical runs', () => {
     const result = compareBenchmarkRuns(base, base);
     expect(result.pairedSteps).toBe(80);
@@ -118,5 +143,19 @@ describe('runLiveConfigBenchmark', () => {
     expect(run.cells[0].steps.length).toBeGreaterThan(0);
     expect(run.cells[0].steps[0].t).toBe(60);
     expect(compareBenchmarkRuns(run, run).verdict).toBe('no-harm');
+    const omitted = structuredClone(run);
+    omitted.cells[0].steps.pop();
+    expect(() => compareBenchmarkRuns(omitted, omitted)).toThrow();
+    const changedPrices = { SPY: prices.map(p => p*2) };
+    const shifted = await runLiveConfigBenchmark('scale', changedPrices, [
+      { ticker: 'SPY', horizon: 1, maxHistoryPrices: 60, config: {} },
+    ]);
+    expect(() => compareBenchmarkRuns(run, shifted)).toThrow(/snapshot/);
+    const altered = structuredClone(run);
+    altered.cells[0].steps[0].actualBinary ^= 1;
+    expect(() => compareBenchmarkRuns(altered, altered)).toThrow();
+    const missing = structuredClone(run);
+    missing.cells = [];
+    expect(() => compareBenchmarkRuns(missing, missing)).toThrow();
   });
 });

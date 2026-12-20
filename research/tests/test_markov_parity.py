@@ -21,6 +21,15 @@ from research.models.markov.forecast import _compute_horizon_drift_vol, compute_
 from research.models.soft_regime import one_hot_regime_mixture
 
 
+@pytest.mark.parametrize("direction", [0, 1, -1])
+def test_gain_uses_price_endpoints(direction):
+    spot = 439.66
+    prices = np.array([440, spot, 438.55, spot + direction * np.spacing(spot)])
+    logs = np.log(1 + np.diff(prices) / prices[:-1])
+    rates = compute_regime_up_rates(["bear", "bear", "bull"], logs, 2, prices=prices)
+    assert rates == {"bear": float(direction > 0), "bull": 0.5, "sideways": 0.5}
+
+
 # ---------------------------------------------------------------------------
 # classify_regime
 # ---------------------------------------------------------------------------
@@ -1488,3 +1497,29 @@ def test_estimate_regime_stats_std_keeps_raw_second_moment():
     assert stats["bull"]["stdReturn"] ** 2 + stats["bull"]["meanReturn"] ** 2 == pytest.approx(
         second_moment, abs=1e-12
     )
+
+
+def test_break_candidates_share_only_the_training_state_counts():
+    from research.models.markov.transition import break_matrix, estimate_forecast_transition_matrix
+    s = ["bull", "bear"] * 30
+    np.testing.assert_array_equal(break_matrix(s, "frequency"), [[.5, .5, 0]]*3)
+    np.testing.assert_array_equal(break_matrix(s, "refit"), estimate_forecast_transition_matrix(s))
+    np.testing.assert_array_equal(break_matrix(s[:29], "frequency"), _default_matrix())
+    np.testing.assert_array_equal(break_matrix(s), _default_matrix())
+
+
+def test_break_candidate_in_daily_validation_uses_only_training_slice(monkeypatch):
+    from research.models.markov import validation
+    from research.models.markov.regime import classify_regime_series
+    from research.models.markov.transition import break_matrix
+    observed = []
+
+    def spy(states, mode):
+        observed.append((states, mode))
+        return break_matrix(states, mode)
+
+    monkeypatch.setattr(validation, "break_matrix", spy)
+    monkeypatch.setattr(validation, "detect_structural_break", lambda *a, **k: {"detected": True})
+    logs = np.sin(np.arange(82)) * .01
+    validation.compute_validation_r2_os("equity", 1, ["bull"]*82, logs, break_policy="frequency")
+    assert observed == [(classify_regime_series(np.expm1(logs[:-20])), "frequency")]

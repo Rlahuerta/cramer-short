@@ -48,23 +48,23 @@ export const CALL_TRACK_RECORD_DATA = {
       "baseRate": 0.45909479077711357
     },
     "etf|2|BUY": {
-      "calls": 4060,
-      "hitRate": 0.5669950738916256,
+      "calls": 4055,
+      "hitRate": 0.5669543773119605,
       "baseRate": 0.5632478632478632
     },
     "etf|2|SELL": {
-      "calls": 740,
-      "hitRate": 0.41216216216216217,
+      "calls": 745,
+      "hitRate": 0.41073825503355704,
       "baseRate": 0.43675213675213675
     },
     "etf|3|BUY": {
-      "calls": 4108,
-      "hitRate": 0.5803310613437196,
+      "calls": 4107,
+      "hitRate": 0.5802288775261748,
       "baseRate": 0.5721129170230966
     },
     "etf|3|SELL": {
-      "calls": 845,
-      "hitRate": 0.44970414201183434,
+      "calls": 848,
+      "hitRate": 0.45047169811320753,
       "baseRate": 0.42788708297690337
     },
     "etf|5|BUY": {
@@ -78,18 +78,18 @@ export const CALL_TRACK_RECORD_DATA = {
       "baseRate": 0.4116538131962296
     },
     "etf|7|BUY": {
-      "calls": 4242,
-      "hitRate": 0.5914662894860915,
+      "calls": 4240,
+      "hitRate": 0.591745283018868,
       "baseRate": 0.5883261802575107
     },
     "etf|7|SELL": {
-      "calls": 929,
-      "hitRate": 0.41227125941872983,
+      "calls": 933,
+      "hitRate": 0.4137191854233655,
       "baseRate": 0.4116738197424893
     },
     "etf|10|BUY": {
-      "calls": 4451,
-      "hitRate": 0.6164906762525275,
+      "calls": 4444,
+      "hitRate": 0.6161116111611161,
       "baseRate": 0.6118760757314974
     },
     "etf|10|SELL": {
@@ -138,58 +138,58 @@ export const CALL_TRACK_RECORD_DATA = {
       "baseRate": 0.46018518518518514
     },
     "commodity|2|BUY": {
-      "calls": 1462,
-      "hitRate": 0.5485636114911081,
+      "calls": 1439,
+      "hitRate": 0.5476025017373176,
       "baseRate": 0.540778498609824
     },
     "commodity|2|SELL": {
-      "calls": 207,
-      "hitRate": 0.5169082125603864,
+      "calls": 213,
+      "hitRate": 0.5211267605633803,
       "baseRate": 0.45922150139017603
     },
     "commodity|3|BUY": {
-      "calls": 1408,
-      "hitRate": 0.5603693181818182,
+      "calls": 1404,
+      "hitRate": 0.5605413105413105,
       "baseRate": 0.5435992578849722
     },
     "commodity|3|SELL": {
-      "calls": 307,
-      "hitRate": 0.498371335504886,
+      "calls": 312,
+      "hitRate": 0.5032051282051282,
       "baseRate": 0.4564007421150278
     },
     "commodity|5|BUY": {
-      "calls": 1519,
-      "hitRate": 0.5734035549703752,
+      "calls": 1503,
+      "hitRate": 0.5741849634065203,
       "baseRate": 0.5692379182156134
     },
     "commodity|5|SELL": {
-      "calls": 309,
-      "hitRate": 0.47572815533980584,
+      "calls": 313,
+      "hitRate": 0.4728434504792332,
       "baseRate": 0.4307620817843866
     },
     "commodity|7|BUY": {
-      "calls": 1538,
-      "hitRate": 0.5858257477243173,
+      "calls": 1531,
+      "hitRate": 0.5858915741345526,
       "baseRate": 0.590316573556797
     },
     "commodity|7|SELL": {
-      "calls": 306,
-      "hitRate": 0.43137254901960786,
+      "calls": 309,
+      "hitRate": 0.43042071197411,
       "baseRate": 0.409683426443203
     },
     "commodity|10|BUY": {
-      "calls": 1577,
-      "hitRate": 0.5960684844641725,
+      "calls": 1567,
+      "hitRate": 0.595405232929164,
       "baseRate": 0.6003734827264239
     },
     "commodity|10|SELL": {
-      "calls": 285,
-      "hitRate": 0.3894736842105263,
+      "calls": 291,
+      "hitRate": 0.38831615120274915,
       "baseRate": 0.3996265172735761
     },
     "commodity|14|BUY": {
-      "calls": 1585,
-      "hitRate": 0.6063091482649843,
+      "calls": 1584,
+      "hitRate": 0.6066919191919192,
       "baseRate": 0.6166822867853796
     },
     "commodity|14|SELL": {
@@ -198,18 +198,18 @@ export const CALL_TRACK_RECORD_DATA = {
       "baseRate": 0.3833177132146204
     },
     "commodity|20|BUY": {
-      "calls": 1666,
-      "hitRate": 0.6308523409363745,
+      "calls": 1664,
+      "hitRate": 0.6316105769230769,
       "baseRate": 0.647502356267672
     },
     "commodity|20|SELL": {
-      "calls": 242,
-      "hitRate": 0.2603305785123967,
+      "calls": 249,
+      "hitRate": 0.26104417670682734,
       "baseRate": 0.35249764373232795
     },
     "commodity|30|BUY": {
-      "calls": 1623,
-      "hitRate": 0.6426370918052988,
+      "calls": 1621,
+      "hitRate": 0.6434299814929056,
       "baseRate": 0.659847764034253
     },
     "commodity|30|SELL": {
@@ -228,33 +228,33 @@ export const CALL_TRACK_RECORD_DATA = {
       "baseRate": 0.47395388556789064
     },
     "equity|2|BUY": {
-      "calls": 4014,
-      "hitRate": 0.5376183358246138,
+      "calls": 4003,
+      "hitRate": 0.5373469897576817,
       "baseRate": 0.5317663817663818
     },
     "equity|2|SELL": {
-      "calls": 1186,
-      "hitRate": 0.4350758853288364,
+      "calls": 1188,
+      "hitRate": 0.4351851851851852,
       "baseRate": 0.4682336182336182
     },
     "equity|3|BUY": {
-      "calls": 4339,
-      "hitRate": 0.5469002074210647,
+      "calls": 4328,
+      "hitRate": 0.5471349353049908,
       "baseRate": 0.5429141716566867
     },
     "equity|3|SELL": {
-      "calls": 1167,
-      "hitRate": 0.44558697514995715,
+      "calls": 1179,
+      "hitRate": 0.44614079728583544,
       "baseRate": 0.45708582834331335
     },
     "equity|5|BUY": {
-      "calls": 4510,
-      "hitRate": 0.5585365853658537,
+      "calls": 4502,
+      "hitRate": 0.5586406041759218,
       "baseRate": 0.5511282490716938
     },
     "equity|5|SELL": {
-      "calls": 1304,
-      "hitRate": 0.4409509202453988,
+      "calls": 1309,
+      "hitRate": 0.440794499618029,
       "baseRate": 0.4488717509283062
     },
     "equity|7|BUY": {
@@ -268,13 +268,13 @@ export const CALL_TRACK_RECORD_DATA = {
       "baseRate": 0.4369098712446352
     },
     "equity|10|BUY": {
-      "calls": 4793,
-      "hitRate": 0.5745879407469225,
+      "calls": 4790,
+      "hitRate": 0.5747390396659707,
       "baseRate": 0.5695639701663798
     },
     "equity|10|SELL": {
-      "calls": 1311,
-      "hitRate": 0.43478260869565216,
+      "calls": 1317,
+      "hitRate": 0.43356112376613515,
       "baseRate": 0.43043602983362017
     },
     "equity|14|BUY": {
@@ -288,8 +288,8 @@ export const CALL_TRACK_RECORD_DATA = {
       "baseRate": 0.42170408750719635
     },
     "equity|20|BUY": {
-      "calls": 5048,
-      "hitRate": 0.5935023771790808,
+      "calls": 5046,
+      "hitRate": 0.5935394371779628,
       "baseRate": 0.5951967592592593
     },
     "equity|20|SELL": {
@@ -298,13 +298,13 @@ export const CALL_TRACK_RECORD_DATA = {
       "baseRate": 0.4048032407407407
     },
     "equity|30|BUY": {
-      "calls": 5002,
-      "hitRate": 0.5949620151939224,
+      "calls": 5001,
+      "hitRate": 0.5950809838032394,
       "baseRate": 0.5955925277291302
     },
     "equity|30|SELL": {
-      "calls": 1339,
-      "hitRate": 0.3786407766990291,
+      "calls": 1341,
+      "hitRate": 0.3795674869500373,
       "baseRate": 0.4044074722708698
     },
     "crypto|1|BUY": {

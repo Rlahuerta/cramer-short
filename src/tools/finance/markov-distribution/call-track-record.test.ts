@@ -38,7 +38,7 @@ describe('formatCallTrackRecord', () => {
     const record = lookupCallTrackRecord('etf', 12, 'SELL', data)!;
     expect(formatCallTrackRecord(record)).toBe(
       '📏 Track record (etf at 14d, measured on SPY, QQQ, 2021-2025): SELL calls were right 34% of 300 daily calls; '
-      + 'the price fell on 37% of all days.',
+      + 'the price fell or stayed flat on 37% of all days.',
     );
   });
 });

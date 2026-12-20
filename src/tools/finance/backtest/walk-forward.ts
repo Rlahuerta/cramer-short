@@ -228,7 +228,7 @@ export function sliceCrossAssetReturnsToOrigin(
 // only the fitted parameters, keyed by every observation and fit option.
 // Never cache predictions, posteriors, validation data or future observations.
 const trainingFits = new Map<string, HMMFitResult>();
-const fitHmm: typeof baumWelch = (observations, ...options) => {
+export const fitHmm: typeof baumWelch = (observations, ...options) => {
   const digest = createHash('sha256').update(Float64Array.from(observations)).digest('hex');
   const key = digest + ':' + options.join(',');
   const cached = trainingFits.get(key);
@@ -642,7 +642,7 @@ function extractCI(
   return extractSurvivalInterval(dist, currentPrice, 0.995, 0.005);
 }
 
-function extractCentralCI(
+export function extractCentralCI(
   dist: MarkovDistributionResult['distribution'],
   currentPrice: number,
   alpha: number,

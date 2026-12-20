@@ -26,7 +26,6 @@ import numpy as np
 
 from research.models.markov.regime import compute_start_state_mixture
 from research.models.markov import (
-    _default_matrix,
     classify_regime_series,
     compute_regime_expected_returns,
     compute_regime_up_rates,
@@ -37,6 +36,7 @@ from research.models.markov import (
 from research.models.garch_scales import GarchClampOptions, compute_garch_scales
 from research.models.hmm import ASSET_PROFILES, baum_welch, fit_volatility_hmm, predict
 from research.models.markov.transition import (
+    break_matrix,
     estimate_conditional_transition_matrices,
     estimate_forecast_transition_matrix,
 )
@@ -213,6 +213,7 @@ def compute_window_forecast(
     use_conditional_transitions: bool = False,
     use_path_integrated_drift: bool = False,
     use_start_mixture: bool = False,
+    break_policy: str | None = None,
 ) -> WindowForecast:
     """Compute one horizon forecast from a rolling price window.
 
@@ -307,7 +308,7 @@ def compute_window_forecast(
     elif not break_result["detected"]:
         P = estimate_forecast_transition_matrix(regimes)
     else:
-        P = _default_matrix()
+        P = break_matrix(regimes, break_policy)
 
     # Use robust estimate_regime_stats with log returns
     raw_stats = estimate_regime_stats(log_returns, regimes, min_obs_per_state=1)
@@ -443,7 +444,7 @@ def compute_window_forecast(
     # Both empirical statistics condition on the origin and already span h days.
     if use_empirical_up_rates and len(regimes) > horizon:
         origin = start or _compute_gmm_start_mixture(log_returns) or {current_regime: 1.0}
-        rates = compute_regime_up_rates(regimes, log_returns, horizon, decay_rate=decay_rate)
+        rates = compute_regime_up_rates(regimes, log_returns, horizon, decay_rate=decay_rate, prices=window_prices)
         expected = compute_regime_expected_returns(regimes, log_returns, horizon, decay_rate=decay_rate)
         p_up = sum(weight * rates[state] for state, weight in origin.items())
         predicted_return = math.expm1(sum(weight * expected[state] for state, weight in origin.items()))

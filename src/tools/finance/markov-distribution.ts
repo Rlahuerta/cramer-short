@@ -142,11 +142,12 @@ import {
   computeAdaptiveThresholds,
   computeEnsembleSignal,
   computeMomentumSignal,
-  computeRegimeUpRates,
+  computeGainRates,
 } from './markov-distribution/regime.js';
 import type { EnsembleSignal, MomentumSignal } from './markov-distribution/regime.js';
 import {
   adjustTransitionMatrix,
+  breakMatrix,
   buildDefaultMatrix,
   estimateConditionalTransitionMatrices,
   estimateForecastTransitionMatrix,
@@ -2735,6 +2736,7 @@ export function computeActionSignal(
   assetType?: AssetProfile['type'],
   /** Factor on the BUY/SELL expected-return thresholds; matches the forecast's drift scale so HOLD stays stable. */
   actionThresholdScale = 1,
+  trace?: (detail: MarkovFitTrace['action']) => void,
 ): ActionSignal {
   const pAboveBuy  = interpolateSurvival(distribution, currentPrice * (1 + buyThreshold));
   const pAboveSell = interpolateSurvival(distribution, currentPrice * (1 - sellThreshold));
@@ -2819,6 +2821,7 @@ export function computeActionSignal(
     }
   }
 
+  const beforeVeto = recommendation;
   // Cross-validate recommendation against scenario probabilities.
   // The mean (expectedReturn) can be pulled positive by a fat right tail even when
   // the median is negative and downside scenarios dominate. In such cases, a BUY
@@ -2848,6 +2851,8 @@ export function computeActionSignal(
     }
   }
 
+  trace?.({ buy: actionBuyThr, sell: actionSellThr, initial: baseRecommendation, beforeVeto,
+    veto: beforeVeto !== recommendation, scenario: scenarios?.pUp });
   // Confidence from conviction strength relative to threshold
   const activeThr = recommendation === 'BUY' ? actionBuyThr : actionSellThr;
   const conviction = Math.abs(expectedReturn);
@@ -3182,11 +3187,39 @@ function assertPositiveFinitePrices(currentPrice: number, historicalPrices: read
   }
 }
 
+/** Per-fit audit data, never included in the live tool response. */
+export interface MarkovFitTrace {
+  closes: number;
+  mature: number;
+  posterior: number[];
+  rates: Record<RegimeState, number>;
+  center: number;
+  raw: number;
+  floorShift: number;
+  calibrated: number;
+  decision: number;
+  mean: number;
+  r2: number | null;
+  breakDetected: boolean;
+  action: {
+    buy: number;
+    sell: number;
+    initial: ActionSignal['recommendation'];
+    beforeVeto: ActionSignal['recommendation'];
+    veto: boolean;
+    scenario?: number;
+  };
+  recommendation: ActionSignal['recommendation'];
+}
+
 /**
  * Core Markov distribution computation. Separated from the LangChain tool wrapper
  * so it can be unit-tested directly without mocking the tool framework.
  */
 export async function computeMarkovDistribution(params: {
+  onFit?: (trace: MarkovFitTrace) => void;
+  gain?: ReplayOptions['gain'];
+  nonBtcBreak?: ReplayOptions['nonBtcBreak'];
   /** The walk-forward engine can reuse the same training fit across forecast horizons. */
   fitHmm?: typeof baumWelch;
   ticker: string;
@@ -3595,7 +3628,7 @@ export async function computeMarkovDistribution(params: {
       return breakFallbackCandidate
         ? applyBreakFallbackCandidate(estimateTransitionMatrix(states, undefined, 30, effectiveTransitionDecay),
             change.divergence, breakFallbackCandidate, assetProfile.type)
-        : buildDefaultMatrix();
+        : breakMatrix(states, isBtcTicker ? undefined : params.nonBtcBreak);
     }
     if (metaRegimeTransitions) {
       const env = new MetaRegimeDetector().fit(simple);
@@ -4230,7 +4263,7 @@ export async function computeMarkovDistribution(params: {
   const pr3gDecayRate = usePr3gRecency
     ? (pr3gCryptoShortHorizonDecay ?? pr3gDefaultDecay ?? assetProfile.decayRate)
     : undefined;
-  const regimeUpRates = computeRegimeUpRates(regimeSeq, logReturns, horizon, pr3gDecayRate);
+  const { rates: regimeUpRates, pooled } = computeGainRates(regimeSeq, logReturns, horizon, pr3gDecayRate, historicalPrices);
   // Each rate already describes the next h days from its conditioning state.
   const stateWeightsForUp = computeTerminalStateWeights(0, effectiveP, currentRegime, effectiveMixture);
 
@@ -4249,7 +4282,13 @@ export async function computeMarkovDistribution(params: {
     conditionalWeight = cryptoShortHorizonConditionalWeight;
   }
 
-  const calibrationCenter = conditionalWeight * conditionalPUp + (1 - conditionalWeight) * baseRate;
+  // Replay interventions change only the conditional term. All production paths retain origin weighting.
+  const gain = params.gain === 'pooled' ? pooled
+    : params.gain === 'half' ? (conditionalPUp + pooled) / 2
+    : params.gain === 'share' ? REGIME_STATES.reduce((p, state) =>
+        p + regimeUpRates[state] * stateObservationCounts[state] / regimeSeq.length, 0)
+    : conditionalPUp;
+  const calibrationCenter = conditionalWeight * gain + (1 - conditionalWeight) * baseRate;
 
   // Drift-based calibration: shifts the distribution center (P(up)) toward
   // calibrationCenter while preserving the survival curve's S-shape.
@@ -4322,6 +4361,7 @@ export async function computeMarkovDistribution(params: {
   // Raw P(up) reflects model's actual signal strength BEFORE calibration compresses it.
   // This gives a much more discriminative decisiveness score.
   let calPUp = interpolateSurvival(distribution, currentPrice);
+  const floorShift = calPUp - calPUpPreFloor;
 
   // R4 Idea 3: Regime-conditional Platt overlay on calPUp. Default OFF.
   // When `regimePlattFits` is provided and contains a fit for the current regime,
@@ -4578,9 +4618,11 @@ export async function computeMarkovDistribution(params: {
       )
     : null;
 
+  let actionTrace: MarkovFitTrace['action'] | undefined;
   const actionSignal = computeActionSignal(
     decisionDistribution, currentPrice, undefined, undefined, horizon,
     recentDailyVol, decisionScenarios, assetProfile.type, FORECAST_DRIFT_SHRINK,
+    params.onFit ? detail => { actionTrace = detail; } : undefined,
   );
 
   actionSignal.confidence = capBtcShortHorizonConfidence({
@@ -4599,6 +4641,16 @@ export async function computeMarkovDistribution(params: {
       structuralBreakDetected: breakResult.detected,
       outOfSampleR2: r2os,
       confidence: rawActionSignal.confidence,
+    });
+  }
+
+  if (params.onFit && actionTrace) {
+    params.onFit({
+      closes: historicalPrices.length, mature: Math.max(0, logReturns.length - horizon),
+      posterior: stateWeightsForUp, rates: regimeUpRates, center: calibrationCenter, raw: rawPUp,
+      floorShift, calibrated: interpolateSurvival(distribution, currentPrice),
+      decision: interpolateSurvival(decisionDistribution, currentPrice), mean: actionSignal.expectedReturn,
+      r2: r2os, breakDetected: breakResult.detected, action: actionTrace, recommendation: actionSignal.recommendation,
     });
   }
 
@@ -4772,7 +4824,7 @@ GLD, SLV, USO etc. are ETFs that replicate the underlying commodity price.
 /**
  * Public Markov distribution tool that blends historical regimes with market anchors.
  */
-export const markovDistributionTool = new DynamicStructuredTool({
+const markovToolSpec = {
   name: 'markov_distribution',
   description: `
 Generate a full probability distribution for a stock/ETF/commodity price at a specified horizon.
@@ -4837,7 +4889,39 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
     enableStudentTEmission: z.boolean().optional()
       .describe('Experimental: swap the Gaussian HMM forecast emissions for NIG-derived Student-t predictive emissions. Default false.'),
   }),
-  func: async (input) => {
+};
+
+type ToolInput = z.infer<typeof markovToolSpec.schema>;
+interface ReplayOptions {
+  gain?: 'pooled' | 'half' | 'share';
+  nonBtcBreak?: 'frequency' | 'refit';
+  referenceTimeMs: number;
+  randomState: number;
+  fitHmm?: typeof baumWelch;
+}
+
+export const markovDistributionTool = new DynamicStructuredTool({
+  ...markovToolSpec,
+  func: async input => formatToolResult(await runMarkovTool(input)),
+});
+
+/** Reuse the actual wrapper and all emission rules, with no price or market fetches. */
+export async function replayMarkovTool(input: ToolInput, options: ReplayOptions) {
+  if (!input.historicalPrices || input.historicalPrices.length < 10) throw new Error('Insufficient replay history');
+  if (!Number.isFinite(options.referenceTimeMs)) throw new Error('Missing replay time');
+  const fits: MarkovFitTrace[] = [];
+  let forecast: MarkovDistributionResult | undefined;
+  const output = await runMarkovTool(input, {
+    ...options, onFit: fit => fits.push(fit), onResult: result => { forecast = result; },
+  });
+  if (!forecast || 'error' in output) throw new Error('Missing replay result');
+  return { forecast, output, fits };
+}
+
+async function runMarkovTool(input: ToolInput, replay?: ReplayOptions & {
+  onFit: (fit: MarkovFitTrace) => void;
+  onResult: (result: MarkovDistributionResult) => void;
+}) {
     const btcShortHorizonLivePolicy = getBtcShortHorizonLivePolicy(input.ticker, input.horizon);
     const goldShortHorizonLivePolicy = getGoldShortHorizonLivePolicy(input.ticker, input.horizon);
 
@@ -4851,21 +4935,27 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
       if (fetched.length >= 10) {
         historicalPrices = fetched;
       } else {
-        return formatToolResult({
+        return {
           _tool: 'markov_distribution',
           error: `Could not fetch enough historical prices for ${input.ticker}. Got ${fetched.length} prices (minimum 10 required). Try providing historicalPrices manually via get_market_data first.`,
-        });
+        };
       }
     }
 
     const price = input.currentPrice
       ?? historicalPrices[historicalPrices.length - 1];
 
-    const polymarketMarkets = (input.polymarketMarkets && input.polymarketMarkets.length > 0)
+    const polymarketMarkets = (replay || input.polymarketMarkets?.length)
       ? input.polymarketMarkets
       : await fetchCandidatePolymarketAnchors(input.ticker, input.horizon);
 
     const baseComputeParams = {
+      referenceTimeMs: replay?.referenceTimeMs,
+      randomState: replay?.randomState,
+      fitHmm: replay?.fitHmm,
+      onFit: replay?.onFit,
+      gain: replay?.gain,
+      nonBtcBreak: replay?.nonBtcBreak,
       // BTC uses the xiphos-tuned forecast levers (verified by the walk-forward
       // benchmark). Spread first so explicit fields below still take precedence.
       ...(resolveForecastLabRuntimeAssetScopeForTicker(input.ticker) === 'btc'
@@ -4916,6 +5006,7 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
       result = keepFullWindowSpread(result, rerunResult);
     }
 
+    replay?.onResult(result);
     const { metadata: m, actionSignal: sig } = result;
     const lvl = sig.actionLevels;
 
@@ -5041,10 +5132,11 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
       ? 'context_only'
       : commodityModelOnly || cryptoModelOnly ? 'model_only' : 'anchored';
     const anchorBypassApplied = commodityModelOnly || cryptoModelOnly;
-    // The weights the blend applied: a bypass has no trusted anchors, but low-trust ones still blend at half weight.
-    const anchorWeight = !anchorBypassApplied
+    // Abstention can also have zero trusted anchors. Mixing time alone does not mean an anchor blended.
+    const anchorWeight = m.anchorCoverage.trustedAnchors > 0
       ? 1 - m.mixingTimeWeight
       : m.anchorInspection.blendedLowTrustAnchors > 0 ? 0.5 * (1 - m.mixingTimeWeight) : 0;
+    const markovWeight = m.anchorCoverage.trustedAnchors > 0 ? m.mixingTimeWeight : 1 - anchorWeight;
 
     // --- Section 1: Decision Card (FIRST — most important) ---
     const decisionCard = [
@@ -5141,8 +5233,8 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
     const mixingLine = formatMarkovMixingLine({
       commodityModelOnly,
       cryptoModelOnly,
-      markovWeight: m.mixingTimeWeight,
-      anchorWeight: 1 - m.mixingTimeWeight,
+      markovWeight,
+      anchorWeight,
       trustedAnchors: m.polymarketAnchors,
       lowTrustAnchors: m.anchorInspection.blendedLowTrustAnchors,
     });
@@ -5305,7 +5397,7 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
           ...(warnings.length > 0 ? ['', ...warnings] : []),
         ].filter(l => l !== undefined).join('\n');
 
-    return formatToolResult({
+    return {
       _tool: 'markov_distribution',
       status: canEmitCanonical ? 'ok' : 'abstain',
       manualSynthesisForbidden: !canEmitCanonical,
@@ -5328,7 +5420,7 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
           regimeState: m.regimeState,
           historicalDays: m.historicalDays,
           mixingTimeWeight: m.mixingTimeWeight,
-          markovWeight: anchorBypassApplied ? 1 - anchorWeight : m.mixingTimeWeight,
+          markovWeight,
           anchorWeight,
           outOfSampleR2: m.outOfSampleR2,
           validationMetric: m.validationMetric,
@@ -5359,6 +5451,5 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
       distribution: canEmitCanonical ? result.distribution : null,
       decisionDistribution: canEmitCanonical ? result.decisionDistribution : null,
       trajectory: fullCanonical ? (result.trajectory ?? null) : null,
-    });
-  },
-});
+    };
+}

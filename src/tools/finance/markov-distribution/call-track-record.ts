@@ -55,7 +55,7 @@ export function lookupCallTrackRecord(
 
 export function formatCallTrackRecord(record: CallTrackRecord): string {
   const pct = (x: number) => `${Math.round(100 * x)}%`;
-  const moved = record.call === 'BUY' ? 'rose' : 'fell';
+  const moved = record.call === 'BUY' ? 'rose' : 'fell or stayed flat';
   return `📏 Track record (${record.assetType} at ${record.measuredHorizon}d, measured on ${record.measuredOn.join(', ')}, ${record.period}): `
     + `${record.call} calls were right ${pct(record.hitRate)} of ${record.calls.toLocaleString('en-US')} daily calls; `
     + `the price ${moved} on ${pct(record.baseRate)} of all days.`;

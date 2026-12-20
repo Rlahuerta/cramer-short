@@ -2,6 +2,16 @@ import { describe, it, expect } from 'bun:test';
 import { classifyRegimeState, computeAdaptiveThresholds, computeEnsembleSignal, computeRegimeUpRates } from './regime.js';
 import type { RegimeState } from './core.js';
 
+it('uses the original gain endpoints for flat closes and one-ulp moves', () => {
+  const spot = 439.66;
+  for (const [end, up] of [[spot, 0], [spot + 2 ** -44, 1], [spot - 2 ** -44, 0]]) {
+    const prices = [440, spot, 438.55, end];
+    const returns = prices.slice(1).map((p, i) => Math.log(1 + (p - prices[i]) / prices[i]));
+    const rates = computeRegimeUpRates(['bear', 'bear', 'bull'], returns, 2, undefined, prices);
+    expect(rates).toEqual({ bear: up, bull: 0.5, sideways: 0.5 });
+  }
+});
+
 describe('classifyRegimeState', () => {
   it('returns bull for modest positive return, low vol', () => {
     expect(classifyRegimeState(0.015, 0.005)).toBe('bull');
