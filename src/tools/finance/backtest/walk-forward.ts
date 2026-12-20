@@ -5,6 +5,8 @@
  * each step, then compares against realized outcomes.
  */
 
+import { createHash } from 'node:crypto';
+import { baumWelch, type HMMFitResult } from '../hmm.js';
 import {
   computeMarkovDistribution,
   getAssetProfile,
@@ -222,6 +224,21 @@ export function sliceCrossAssetReturnsToOrigin(
   return Object.fromEntries(Object.entries(crossAssetReturns).map(([peer, r]) => [peer, r.slice(0, t)]));
 }
 
+// Replays often score the same training window at several horizons. Retain
+// only the fitted parameters, keyed by every observation and fit option.
+// Never cache predictions, posteriors, validation data or future observations.
+const trainingFits = new Map<string, HMMFitResult>();
+const fitHmm: typeof baumWelch = (observations, ...options) => {
+  const digest = createHash('sha256').update(Float64Array.from(observations)).digest('hex');
+  const key = digest + ':' + options.join(',');
+  const cached = trainingFits.get(key);
+  if (cached) return cached;
+  const fit = baumWelch(observations, ...options);
+  if (trainingFits.size >= 4096) trainingFits.delete(trainingFits.keys().next().value!);
+  trainingFits.set(key, fit);
+  return fit;
+};
+
 /**
  * Run a walk-forward backtest.
  *
@@ -256,6 +273,7 @@ export async function walkForward(config: WalkForwardConfig): Promise<WalkForwar
   const pendingConformalRecords: Array<{ dueT: number; record: () => void }> = [];
 
   const baseDistributionConfig = {
+    fitHmm,
     ticker,
     horizon,
     polymarketMarkets: [] as [],

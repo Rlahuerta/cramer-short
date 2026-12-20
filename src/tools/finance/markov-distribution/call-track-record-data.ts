@@ -38,363 +38,363 @@ export const CALL_TRACK_RECORD_DATA = {
   },
   "records": {
     "etf|1|BUY": {
-      "calls": 3317,
-      "hitRate": 0.5465782333433826,
+      "calls": 3519,
+      "hitRate": 0.5385052571753339,
       "baseRate": 0.5409052092228864
     },
     "etf|1|SELL": {
-      "calls": 384,
-      "hitRate": 0.5286458333333334,
+      "calls": 714,
+      "hitRate": 0.49019607843137253,
       "baseRate": 0.45909479077711357
     },
     "etf|2|BUY": {
-      "calls": 4303,
-      "hitRate": 0.5621659307459912,
+      "calls": 4060,
+      "hitRate": 0.5669950738916256,
       "baseRate": 0.5632478632478632
     },
     "etf|2|SELL": {
-      "calls": 412,
-      "hitRate": 0.41262135922330095,
+      "calls": 740,
+      "hitRate": 0.41216216216216217,
       "baseRate": 0.43675213675213675
     },
     "etf|3|BUY": {
-      "calls": 4389,
-      "hitRate": 0.5748462064251538,
+      "calls": 4108,
+      "hitRate": 0.5803310613437196,
       "baseRate": 0.5721129170230966
     },
     "etf|3|SELL": {
-      "calls": 518,
-      "hitRate": 0.4343629343629344,
+      "calls": 845,
+      "hitRate": 0.44970414201183434,
       "baseRate": 0.42788708297690337
     },
     "etf|5|BUY": {
-      "calls": 4551,
-      "hitRate": 0.5978905735003296,
+      "calls": 4263,
+      "hitRate": 0.5890218156228009,
       "baseRate": 0.5883461868037704
     },
     "etf|5|SELL": {
-      "calls": 592,
-      "hitRate": 0.41385135135135137,
+      "calls": 835,
+      "hitRate": 0.4287425149700599,
       "baseRate": 0.4116538131962296
     },
     "etf|7|BUY": {
-      "calls": 4565,
-      "hitRate": 0.5940854326396495,
+      "calls": 4242,
+      "hitRate": 0.5914662894860915,
       "baseRate": 0.5883261802575107
     },
     "etf|7|SELL": {
-      "calls": 692,
-      "hitRate": 0.4320809248554913,
+      "calls": 929,
+      "hitRate": 0.41227125941872983,
       "baseRate": 0.4116738197424893
     },
     "etf|10|BUY": {
-      "calls": 4682,
-      "hitRate": 0.6140538231524989,
+      "calls": 4451,
+      "hitRate": 0.6164906762525275,
       "baseRate": 0.6118760757314974
     },
     "etf|10|SELL": {
-      "calls": 693,
-      "hitRate": 0.38095238095238093,
+      "calls": 894,
+      "hitRate": 0.3959731543624161,
       "baseRate": 0.3881239242685026
     },
     "etf|14|BUY": {
-      "calls": 4663,
-      "hitRate": 0.6448638215740939,
+      "calls": 4511,
+      "hitRate": 0.6510751496342274,
       "baseRate": 0.6416234887737479
     },
     "etf|14|SELL": {
-      "calls": 707,
-      "hitRate": 0.3649222065063649,
+      "calls": 901,
+      "hitRate": 0.37180910099889014,
       "baseRate": 0.35837651122625214
     },
     "etf|20|BUY": {
-      "calls": 4586,
-      "hitRate": 0.6439162668992586,
+      "calls": 4443,
+      "hitRate": 0.6551879360792258,
       "baseRate": 0.6456597222222222
     },
     "etf|20|SELL": {
-      "calls": 775,
-      "hitRate": 0.3251612903225806,
+      "calls": 1016,
+      "hitRate": 0.36023622047244097,
       "baseRate": 0.35434027777777777
     },
     "etf|30|BUY": {
-      "calls": 4657,
-      "hitRate": 0.6439768091045738,
+      "calls": 4481,
+      "hitRate": 0.6558803838428922,
       "baseRate": 0.6493870402802101
     },
     "etf|30|SELL": {
-      "calls": 682,
-      "hitRate": 0.32111436950146627,
+      "calls": 940,
+      "hitRate": 0.3414893617021277,
       "baseRate": 0.3506129597197899
     },
     "commodity|1|BUY": {
-      "calls": 1090,
-      "hitRate": 0.5458715596330275,
+      "calls": 1290,
+      "hitRate": 0.5372093023255814,
       "baseRate": 0.5398148148148149
     },
     "commodity|1|SELL": {
-      "calls": 10,
-      "hitRate": 0.5,
+      "calls": 103,
+      "hitRate": 0.5145631067961165,
       "baseRate": 0.46018518518518514
     },
     "commodity|2|BUY": {
-      "calls": 1281,
-      "hitRate": 0.5417642466822795,
+      "calls": 1462,
+      "hitRate": 0.5485636114911081,
       "baseRate": 0.540778498609824
     },
     "commodity|2|SELL": {
-      "calls": 63,
-      "hitRate": 0.3333333333333333,
+      "calls": 207,
+      "hitRate": 0.5169082125603864,
       "baseRate": 0.45922150139017603
     },
     "commodity|3|BUY": {
-      "calls": 1389,
-      "hitRate": 0.5622750179985602,
+      "calls": 1408,
+      "hitRate": 0.5603693181818182,
       "baseRate": 0.5435992578849722
     },
     "commodity|3|SELL": {
-      "calls": 143,
-      "hitRate": 0.5104895104895105,
+      "calls": 307,
+      "hitRate": 0.498371335504886,
       "baseRate": 0.4564007421150278
     },
     "commodity|5|BUY": {
-      "calls": 1581,
-      "hitRate": 0.5724225173940544,
+      "calls": 1519,
+      "hitRate": 0.5734035549703752,
       "baseRate": 0.5692379182156134
     },
     "commodity|5|SELL": {
-      "calls": 166,
-      "hitRate": 0.46987951807228917,
+      "calls": 309,
+      "hitRate": 0.47572815533980584,
       "baseRate": 0.4307620817843866
     },
     "commodity|7|BUY": {
-      "calls": 1677,
-      "hitRate": 0.5825879546809779,
+      "calls": 1538,
+      "hitRate": 0.5858257477243173,
       "baseRate": 0.590316573556797
     },
     "commodity|7|SELL": {
-      "calls": 138,
-      "hitRate": 0.39855072463768115,
+      "calls": 306,
+      "hitRate": 0.43137254901960786,
       "baseRate": 0.409683426443203
     },
     "commodity|10|BUY": {
-      "calls": 1746,
-      "hitRate": 0.5996563573883161,
+      "calls": 1577,
+      "hitRate": 0.5960684844641725,
       "baseRate": 0.6003734827264239
     },
     "commodity|10|SELL": {
-      "calls": 141,
-      "hitRate": 0.44680851063829785,
+      "calls": 285,
+      "hitRate": 0.3894736842105263,
       "baseRate": 0.3996265172735761
     },
     "commodity|14|BUY": {
-      "calls": 1755,
-      "hitRate": 0.6091168091168091,
+      "calls": 1585,
+      "hitRate": 0.6063091482649843,
       "baseRate": 0.6166822867853796
     },
     "commodity|14|SELL": {
-      "calls": 148,
-      "hitRate": 0.2972972972972973,
+      "calls": 300,
+      "hitRate": 0.3233333333333333,
       "baseRate": 0.3833177132146204
     },
     "commodity|20|BUY": {
-      "calls": 1820,
-      "hitRate": 0.6423076923076924,
+      "calls": 1666,
+      "hitRate": 0.6308523409363745,
       "baseRate": 0.647502356267672
     },
     "commodity|20|SELL": {
-      "calls": 114,
-      "hitRate": 0.30701754385964913,
+      "calls": 242,
+      "hitRate": 0.2603305785123967,
       "baseRate": 0.35249764373232795
     },
     "commodity|30|BUY": {
-      "calls": 1697,
-      "hitRate": 0.6411314083677078,
+      "calls": 1623,
+      "hitRate": 0.6426370918052988,
       "baseRate": 0.659847764034253
     },
     "commodity|30|SELL": {
-      "calls": 215,
-      "hitRate": 0.2744186046511628,
+      "calls": 308,
+      "hitRate": 0.2694805194805195,
       "baseRate": 0.34015223596574695
     },
     "equity|1|BUY": {
-      "calls": 3825,
-      "hitRate": 0.5328104575163398,
+      "calls": 3758,
+      "hitRate": 0.518626929217669,
       "baseRate": 0.5260461144321094
     },
     "equity|1|SELL": {
-      "calls": 816,
-      "hitRate": 0.4644607843137255,
+      "calls": 1035,
+      "hitRate": 0.4463768115942029,
       "baseRate": 0.47395388556789064
     },
     "equity|2|BUY": {
-      "calls": 4334,
-      "hitRate": 0.5399169358560222,
+      "calls": 4014,
+      "hitRate": 0.5376183358246138,
       "baseRate": 0.5317663817663818
     },
     "equity|2|SELL": {
-      "calls": 946,
-      "hitRate": 0.4630021141649049,
+      "calls": 1186,
+      "hitRate": 0.4350758853288364,
       "baseRate": 0.4682336182336182
     },
     "equity|3|BUY": {
-      "calls": 4557,
-      "hitRate": 0.5481676541584376,
+      "calls": 4339,
+      "hitRate": 0.5469002074210647,
       "baseRate": 0.5429141716566867
     },
     "equity|3|SELL": {
-      "calls": 973,
-      "hitRate": 0.4398766700924974,
+      "calls": 1167,
+      "hitRate": 0.44558697514995715,
       "baseRate": 0.45708582834331335
     },
     "equity|5|BUY": {
-      "calls": 4695,
-      "hitRate": 0.5588924387646432,
+      "calls": 4510,
+      "hitRate": 0.5585365853658537,
       "baseRate": 0.5511282490716938
     },
     "equity|5|SELL": {
-      "calls": 1124,
-      "hitRate": 0.43505338078291816,
+      "calls": 1304,
+      "hitRate": 0.4409509202453988,
       "baseRate": 0.4488717509283062
     },
     "equity|7|BUY": {
-      "calls": 4904,
-      "hitRate": 0.5705546492659054,
+      "calls": 4714,
+      "hitRate": 0.5712770470937633,
       "baseRate": 0.5630901287553648
     },
     "equity|7|SELL": {
-      "calls": 1095,
-      "hitRate": 0.434703196347032,
+      "calls": 1315,
+      "hitRate": 0.44106463878326996,
       "baseRate": 0.4369098712446352
     },
     "equity|10|BUY": {
-      "calls": 5021,
-      "hitRate": 0.5729934276040629,
+      "calls": 4793,
+      "hitRate": 0.5745879407469225,
       "baseRate": 0.5695639701663798
     },
     "equity|10|SELL": {
-      "calls": 1121,
-      "hitRate": 0.44603033006244425,
+      "calls": 1311,
+      "hitRate": 0.43478260869565216,
       "baseRate": 0.43043602983362017
     },
     "equity|14|BUY": {
-      "calls": 5116,
-      "hitRate": 0.5854182955433933,
+      "calls": 4926,
+      "hitRate": 0.5848558668290702,
       "baseRate": 0.5782959124928037
     },
     "equity|14|SELL": {
-      "calls": 1114,
-      "hitRate": 0.43447037701974867,
+      "calls": 1339,
+      "hitRate": 0.4129947722180732,
       "baseRate": 0.42170408750719635
     },
     "equity|20|BUY": {
-      "calls": 5187,
-      "hitRate": 0.5949489107383844,
+      "calls": 5048,
+      "hitRate": 0.5935023771790808,
       "baseRate": 0.5951967592592593
     },
     "equity|20|SELL": {
-      "calls": 1064,
-      "hitRate": 0.3674812030075188,
+      "calls": 1269,
+      "hitRate": 0.37115839243498816,
       "baseRate": 0.4048032407407407
     },
     "equity|30|BUY": {
-      "calls": 5054,
-      "hitRate": 0.5929956470122675,
+      "calls": 5002,
+      "hitRate": 0.5949620151939224,
       "baseRate": 0.5955925277291302
     },
     "equity|30|SELL": {
-      "calls": 1071,
-      "hitRate": 0.35947712418300654,
+      "calls": 1339,
+      "hitRate": 0.3786407766990291,
       "baseRate": 0.4044074722708698
     },
     "crypto|1|BUY": {
-      "calls": 574,
-      "hitRate": 0.48606271777003485,
+      "calls": 651,
+      "hitRate": 0.4823348694316436,
       "baseRate": 0.4965034965034965
     },
     "crypto|1|SELL": {
-      "calls": 187,
-      "hitRate": 0.4385026737967914,
+      "calls": 275,
+      "hitRate": 0.44,
       "baseRate": 0.5034965034965035
     },
     "crypto|2|BUY": {
-      "calls": 776,
-      "hitRate": 0.49871134020618557,
+      "calls": 802,
+      "hitRate": 0.4837905236907731,
       "baseRate": 0.5108142493638677
     },
     "crypto|2|SELL": {
-      "calls": 267,
-      "hitRate": 0.3895131086142322,
+      "calls": 301,
+      "hitRate": 0.3787375415282392,
       "baseRate": 0.48918575063613234
     },
     "crypto|3|BUY": {
-      "calls": 841,
-      "hitRate": 0.4958382877526754,
+      "calls": 838,
+      "hitRate": 0.4928400954653938,
       "baseRate": 0.5264162953532782
     },
     "crypto|3|SELL": {
-      "calls": 281,
-      "hitRate": 0.34519572953736655,
+      "calls": 309,
+      "hitRate": 0.34627831715210355,
       "baseRate": 0.47358370464672184
     },
     "crypto|5|BUY": {
-      "calls": 962,
-      "hitRate": 0.5041580041580042,
+      "calls": 936,
+      "hitRate": 0.49038461538461536,
       "baseRate": 0.5181644359464627
     },
     "crypto|5|SELL": {
-      "calls": 229,
-      "hitRate": 0.39737991266375544,
+      "calls": 279,
+      "hitRate": 0.3763440860215054,
       "baseRate": 0.48183556405353734
     },
     "crypto|7|BUY": {
-      "calls": 946,
-      "hitRate": 0.514799154334038,
+      "calls": 936,
+      "hitRate": 0.5053418803418803,
       "baseRate": 0.5162731333758774
     },
     "crypto|7|SELL": {
-      "calls": 312,
-      "hitRate": 0.46794871794871795,
+      "calls": 355,
+      "hitRate": 0.4309859154929577,
       "baseRate": 0.48372686662412256
     },
     "crypto|10|BUY": {
-      "calls": 1090,
-      "hitRate": 0.5155963302752293,
+      "calls": 1043,
+      "hitRate": 0.5091083413231065,
       "baseRate": 0.5223785166240409
     },
     "crypto|10|SELL": {
-      "calls": 179,
-      "hitRate": 0.46368715083798884,
+      "calls": 271,
+      "hitRate": 0.3874538745387454,
       "baseRate": 0.4776214833759591
     },
     "crypto|14|BUY": {
-      "calls": 1050,
-      "hitRate": 0.5133333333333333,
+      "calls": 1042,
+      "hitRate": 0.5067178502879078,
       "baseRate": 0.5230769230769231
     },
     "crypto|14|SELL": {
-      "calls": 270,
-      "hitRate": 0.4111111111111111,
+      "calls": 325,
+      "hitRate": 0.4123076923076923,
       "baseRate": 0.4769230769230769
     },
     "crypto|20|BUY": {
-      "calls": 1124,
-      "hitRate": 0.49644128113879005,
+      "calls": 1108,
+      "hitRate": 0.4936823104693141,
       "baseRate": 0.5154440154440154
     },
     "crypto|20|SELL": {
-      "calls": 147,
-      "hitRate": 0.43537414965986393,
+      "calls": 259,
+      "hitRate": 0.3783783783783784,
       "baseRate": 0.4845559845559846
     },
     "crypto|30|BUY": {
-      "calls": 1177,
-      "hitRate": 0.5038232795242141,
+      "calls": 1135,
+      "hitRate": 0.5030837004405286,
       "baseRate": 0.5194300518134715
     },
     "crypto|30|SELL": {
-      "calls": 142,
-      "hitRate": 0.5,
+      "calls": 256,
+      "hitRate": 0.421875,
       "baseRate": 0.48056994818652854
     }
   }

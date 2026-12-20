@@ -135,12 +135,11 @@ describe('estimateTransitionMatrix', () => {
   });
 });
 describe('estimateForecastTransitionMatrix', () => {
-  it('is the posterior mean of undecayed counts under a Dirichlet prior centred on the default matrix', () => {
+  it('is the posterior mean of undecayed counts under a symmetric Dirichlet prior', () => {
     // 40 states cycling bull -> bull -> bear -> sideways: 39 transitions.
     const states = repeatStates(['bull', 'bull', 'bear', 'sideways'], 40);
     const counts = Array.from({ length: NUM_STATES }, () => Array(NUM_STATES).fill(0));
     for (let i = 0; i + 1 < states.length; i++) counts[STATE_INDEX[states[i]]][STATE_INDEX[states[i + 1]]] += 1;
-    const def = buildDefaultMatrix();
     const k = FORECAST_TRANSITION_PRIOR_STRENGTH;
 
     const m = estimateForecastTransitionMatrix(states);
@@ -148,7 +147,7 @@ describe('estimateForecastTransitionMatrix', () => {
     for (let i = 0; i < NUM_STATES; i++) {
       const n = counts[i].reduce((s, v) => s + v, 0);
       for (let j = 0; j < NUM_STATES; j++) {
-        expect(m[i][j]).toBeCloseTo((counts[i][j] + k * def[i][j]) / (n + k), 12);
+        expect(m[i][j]).toBeCloseTo((counts[i][j] + k / NUM_STATES) / (n + k), 12);
       }
     }
   });

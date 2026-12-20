@@ -21,7 +21,7 @@ import {
   type JumpEventSpec,
 } from '../jump-diffusion.js';
 
-function mulberry32(seed: number): () => number {
+export function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
     state = (state + 0x6D2B79F5) >>> 0;
@@ -418,17 +418,32 @@ export function computeHorizonDriftVol(
   const mu_obs = REGIME_STATES.reduce(
     (s, state, i) => s + stateWeights[i] * regimeStats[state].meanReturn, 0,
   );
-  // Variance of the mixture: E[σ²] + Var(μ).
-  // E[σ²] captures within-regime volatility; Var(μ) captures between-regime
-  // mean differences — critical when regime weights are mixed and means are well-separated.
-  const varOfMeans = REGIME_STATES.reduce(
-    (s, state, i) => s + stateWeights[i] * (regimeStats[state].meanReturn - mu_obs) ** 2, 0,
-  );
-  const mixtureSigmaObs = Math.sqrt(
-    REGIME_STATES.reduce(
-      (s, state, i) => s + stateWeights[i] * regimeStats[state].stdReturn ** 2, 0,
-    ) + varOfMeans,
-  );
+  // Joint moments of accumulated log return and ending state. Center each
+  // day's reward before scaling so GARCH alters variance without moving drift.
+  let probabilities = computeTerminalStateWeights(0, P, initialState, startMixture);
+  let first = [0, 0, 0];
+  let second = [0, 0, 0];
+  let pathDrift = 0;
+  let varianceScale = 0;
+  for (let d = 0; d < horizon; d++) {
+    const advance = (v: number[]) => REGIME_STATES.map((_, j) =>
+      v[0] * P[0][j] + v[1] * P[1][j] + v[2] * P[2][j]);
+    probabilities = advance(probabilities);
+    first = advance(first);
+    second = advance(second);
+    const mean = REGIME_STATES.reduce((sum, state, j) => sum + probabilities[j] * regimeStats[state].meanReturn, 0);
+    pathDrift += mean;
+    const k = garchScales?.[d] ?? 1;
+    const scale = Number.isFinite(k) && k > 0 ? k : 1;
+    varianceScale += scale * scale;
+    for (let j = 0; j < NUM_STATES; j++) {
+      const stats = regimeStats[REGIME_STATES[j]];
+      const delta = (stats.meanReturn - mean) * scale;
+      second[j] += 2 * first[j] * delta + probabilities[j] * (delta ** 2 + (scale * stats.stdReturn) ** 2);
+      first[j] += probabilities[j] * delta;
+    }
+  }
+  const variance = Math.max(0, second.reduce((sum, value) => sum + value, 0));
 
   // Phase 7: when regime weights are concentrated and flag is enabled,
   // use the dominant regime's own sigma instead of the mixture sigma.
@@ -439,7 +454,7 @@ export function computeHorizonDriftVol(
   const dominantIdx = stateWeights.indexOf(maxWeight);
   const dominantSigma = regimeStats[REGIME_STATES[dominantIdx]].stdReturn;
   const useRegimeSigma = regimeSpecificSigma === true && maxWeight > threshold;
-  const sigma_obs = useRegimeSigma ? dominantSigma : mixtureSigmaObs;
+  let sigma_n = useRegimeSigma ? dominantSigma * Math.sqrt(varianceScale) : Math.sqrt(variance);
 
   // Drift is the sum of each day's regime-weighted mean (matching computeTrajectory),
   // not horizon × the terminal-day mean, which understates drift as the chain mixes.
@@ -448,26 +463,13 @@ export function computeHorizonDriftVol(
   // Momentum is part of the Markov arm, so the HMM override scales it by (1 − w) too.
   let overrideShift = 0;
   if (terminalStateWeights) {
-    const chainWeights = computeTerminalStateWeights(horizon, P, initialState, startMixture);
-    overrideShift = mu_obs - REGIME_STATES.reduce((s, state, i) => s + chainWeights[i] * regimeStats[state].meanReturn, 0);
+    overrideShift = mu_obs - REGIME_STATES.reduce((s, state, i) => s + probabilities[i] * regimeStats[state].meanReturn, 0);
   }
-  let mu_n = computePathIntegratedDrift(horizon, P, regimeStats, initialState, startMixture)
-    + horizon * (overrideShift + momentumAdjustment);
-  let sigma_eff = sigma_obs;
+  let mu_n = pathDrift + horizon * (overrideShift + momentumAdjustment);
   if (hmmOverride) {
     const w = hmmOverride.weight;
     mu_n = w * horizon * hmmOverride.drift + (1 - w) * mu_n;
-    sigma_eff = w * hmmOverride.vol + (1 - w) * sigma_obs;
-  }
-
-  let sigma_n = sigma_eff * Math.sqrt(horizon);
-  if (garchScales && garchScales.length > 0) {
-    let varianceScale = 0;
-    for (let d = 0; d < horizon; d++) {
-      const k = garchScales[d] ?? 1;
-      varianceScale += Number.isFinite(k) && k > 0 ? k * k : 1;
-    }
-    sigma_n = sigma_eff * Math.sqrt(varianceScale);
+    sigma_n = w * hmmOverride.vol * Math.sqrt(varianceScale) + (1 - w) * sigma_n;
   }
 
   return { mu_n: driftOverride ?? mu_n * driftScale, sigma_n: sigma_n * volScale };
@@ -490,12 +492,9 @@ export function widenBandToWidth(lowerCents: number, upperCents: number, minWidt
 /**
  * Compute a day-by-day price trajectory for days 1..N.
  *
- * Uses a SINGLE set of Monte Carlo random walks and samples the path at each day,
- * rather than N independent simulations. This ensures:
- * 1. CI widths monotonically increase with horizon
- * 2. ~7× faster than N separate MC runs
- *
- * Returns one TrajectoryPoint per day with expected price, 90% CI, P(up), and regime.
+ * Each path samples the next regime from its current transition row.
+ * The daily price mean, quantiles and probability of finishing above spot
+ * use those paths together. Widening is applied after sampling.
  */
 export function computeTrajectory(
   currentPrice: number,
@@ -513,9 +512,9 @@ export function computeTrajectory(
    * Polymarket-informed Merton jump events (Idea 2).  When undefined the inner
    * MC loop is **byte-identical** to the pre-jump implementation — no extra
    * RNG draws are consumed.  Supply a non-empty array to enable per-event
-   * Bernoulli(λ_e·Δt) jumps with log-jump magnitude N(μ_J,e, σ_J,e²).
-   * Drift is compensated by `Σ_e λ_e·(exp(μ_J,e + σ_J,e²/2) − 1)` to keep
-   * E[r_t] equal to the pre-jump regime drift.
+   * Bernoulli(q_e) jumps with log-jump magnitude N(μ_J,e, σ_J,e²).
+   * Drift is compensated by `Σ_e log(1 + q_e·(exp(μ_J,e + σ_J,e²/2) − 1))` to keep
+   * the expected price multiplier unchanged.
    */
   jumpSpec?: readonly JumpEventSpec[],
   /**
@@ -537,27 +536,11 @@ export function computeTrajectory(
   /** Factor on each day's drift (FORECAST_DRIFT_SHRINK for forecasts). */
   driftScale = 1,
 ): TrajectoryPoint[] {
-  const initialIdx = STATE_INDEX[initialState];
   const trajectory: TrajectoryPoint[] = [];
-
-  // Pre-compute regime weights at each day via matrix powers
-  const regimeWeightsPerDay: number[][] = [];
-  for (let d = 1; d <= days; d++) {
-    const Pd = matPow(P, d);
-    if (startMixture) {
-      const weights = [0, 0, 0];
-      for (const state of REGIME_STATES) {
-        const w = startMixture[state];
-        const idx = STATE_INDEX[state];
-        for (let j = 0; j < 3; j++) {
-          weights[j] += w * Pd[idx][j];
-        }
-      }
-      regimeWeightsPerDay.push(weights);
-    } else {
-      regimeWeightsPerDay.push(Pd[initialIdx]);
-    }
-  }
+  const regimeWeightsPerDay = Array.from({ length: days }, (_, d) =>
+    computeTerminalStateWeights(d + 1, P, initialState, startMixture));
+  const means: number[] = [];
+  const mixtureVols: number[] = [];
 
   // Compute per-day mixture drift and vol from regime weights
   const dailyDrifts = new Array(days).fill(0);
@@ -578,6 +561,8 @@ export function computeTrajectory(
     );
     let sigmaObs = Math.sqrt(expectedVar + varOfMeans);
 
+    means.push(muObs);
+    mixtureVols.push(sigmaObs);
     let muDay = muObs + momentumAdjustment;
 
     // Apply HMM override per-day (HMM drift/vol are daily quantities)
@@ -621,68 +606,54 @@ export function computeTrajectory(
     }
   }
 
-  const seededRandom = randomState === undefined ? undefined : mulberry32(randomState);
-
-  // Run shared Monte Carlo with per-day mixture drift/vol
-  const paths: number[][] = [];
-  for (let s = 0; s < nSamples; s++) {
-    const path = new Array(days);
-    let cumLogReturn = 0;
-    for (let d = 0; d < days; d++) {
-      const u = seededRandom === undefined ? Math.random() : seededRandom();
-      const z = inverseStudentTCDF(u, nu);
-      const scaledVol = nu > 2 ? dailyVols[d] * Math.sqrt((nu - 2) / nu) : dailyVols[d];
-      cumLogReturn += dailyDrifts[d] + z * scaledVol;
+  const random = randomState === undefined ? Math.random : mulberry32(randomState);
+  const draw = (weights: number[]) => {
+    const u = random();
+    return u < weights[0] ? 0 : u < weights[0] + weights[1] ? 1 : 2;
+  };
+  const innovationScale = nu > 2 ? Math.sqrt((nu - 2) / nu) : 1;
+  // Advance all samples one day at a time. Extending the horizon then preserves
+  // the existing prefix for the same seed, and only the current states are needed.
+  const states = new Uint8Array(nSamples);
+  const cumulative = new Float64Array(nSamples);
+  let prevWidthCents = 0;
+  for (let d = 0; d < days; d++) {
+    for (let s = 0; s < nSamples; s++) {
+      const state = draw(d === 0 ? regimeWeightsPerDay[0] : P[states[s]]);
+      states[s] = state;
+      const stats = regimeStats[REGIME_STATES[state]];
+      const z = inverseStudentTCDF(random(), nu) * innovationScale;
+      // Preserve state dependence when scaling the marginal daily volatility.
+      const residual = mixtureVols[d] > 0
+        ? (stats.meanReturn - means[d] + z * stats.stdReturn) / mixtureVols[d]
+        : z;
+      cumulative[s] += dailyDrifts[d] + dailyVols[d] * residual;
 
       // Jump term.  Only consume RNG when at least one event exists, so the
       // default-off path stays bit-for-bit identical to the legacy run.
       if (hasJumps) {
         for (const e of jumpSpec!) {
-          if ((seededRandom === undefined ? Math.random() : seededRandom()) < e.dailyIntensity) {
+          if (random() < e.dailyIntensity) {
             // Box-Muller via two uniforms — keeps the dependency surface
             // identical to the diffusion draw above (no extra libs).
-            const u1 = Math.max(1e-12, seededRandom === undefined ? Math.random() : seededRandom());
-            const u2 = seededRandom === undefined ? Math.random() : seededRandom();
+            const u1 = Math.max(1e-12, random());
+            const u2 = random();
             const zJ = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
-            cumLogReturn += e.meanLogJump + zJ * e.stdLogJump;
+            cumulative[s] += e.meanLogJump + zJ * e.stdLogJump;
           }
         }
       }
 
-      path[d] = cumLogReturn;
     }
-    paths.push(path);
-  }
-
-  let prevWidthCents = 0;
-  for (let d = 1; d <= days; d++) {
-    const dayIdx = d - 1;
-    const stateWeights = regimeWeightsPerDay[dayIdx];
-
-    // Cumulative drift and vol from daily arrays
-    let mu_n = 0;
-    let sigmaSq = 0;
-    for (let i = 0; i < d; i++) {
-      mu_n += dailyDrifts[i];
-      sigmaSq += dailyVols[i] ** 2;
-    }
-    const sigma_n = Math.sqrt(sigmaSq);
-
-    // Expected price from cumulative drift
-    const analyticalExpected = currentPrice * Math.exp(mu_n);
-
-    // CI bounds from Monte Carlo paths
-    const prices = paths.map(path => currentPrice * Math.exp(path[dayIdx]));
-    prices.sort((a, b) => a - b);
+    const stateWeights = regimeWeightsPerDay[d];
+    const prices = cumulative.map(logReturn => currentPrice * Math.exp(logReturn)).sort();
     const p5Idx = Math.max(0, Math.floor(nSamples * 0.05) - 1);
     const p95Idx = Math.min(nSamples - 1, Math.ceil(nSamples * 0.95));
     let lowerBound = prices[p5Idx];
     let upperBound = prices[p95Idx];
 
-    // Keep trajectory expectedPrice on the mean path even when an empirical-vol
-    // floor widens the MC interval. Otherwise the trajectory can silently switch
-    // from mean to median semantics and contradict the terminal expected price.
-    const expectedPrice = analyticalExpected;
+    const expectedPrice = prices.reduce((sum, price) => sum + price, 0) / nSamples;
+    const pUp = prices.filter(price => price > currentPrice).length / nSamples;
 
     // Apply uncertainty CI scale from the original asymmetric bounds around
     // expectedPrice. Re-centering total width can shrink one side of a skewed
@@ -708,9 +679,6 @@ export function computeTrajectory(
     );
     prevWidthCents = upperCents - lowerCents;
 
-    // P(up) from Student-t survival at currentPrice
-    const pUp = studentTSurvival(currentPrice, currentPrice, mu_n, sigma_n, nu);
-
     // Cumulative return
     const ret = (expectedPrice - currentPrice) / currentPrice;
     const sign = ret >= 0 ? '+' : '';
@@ -727,7 +695,7 @@ export function computeTrajectory(
     });
 
     trajectory.push({
-      day: d,
+      day: d + 1,
       expectedPrice: Math.round(expectedPrice * 100) / 100,
       lowerBound: lowerCents / 100,
       upperBound: upperCents / 100,
@@ -881,17 +849,13 @@ export function interpolateDistribution(
   const volLowerScale = N ? Math.max(0.85, 1 - driftScale * 0.5) : 0.90;
   const volUpperScale = N ? Math.min(1.15, 1 + driftScale * 0.5) : 1.10;
   const rng = randomState === undefined ? (): number => Math.random() : mulberry32(randomState);
-  const ciSamples: Map<number, number[]> = new Map(prices.map(p => [p, []]));
-
-  for (let s = 0; s < monteCarloSamples; s++) {
-    // Perturb drift and vol within sampling uncertainty
-    const perturbedMu  = mu_n    + (rng() - 0.5) * sigma_n * driftScale;
-    const perturbedVol = sigma_n * (volLowerScale + rng() * (volUpperScale - volLowerScale));
-    for (const price of prices) {
-      const p = studentTSurvival(currentPrice, price, perturbedMu, perturbedVol, nu);
-      ciSamples.get(price)!.push(p);
-    }
-  }
+  // The CDF is monotone. Select quantiles of standardized distances first,
+  // evaluating only the two required probabilities per strike.
+  const draws = Array.from({ length: monteCarloSamples }, () => ({
+    mu: mu_n + (rng() - 0.5) * sigma_n * driftScale,
+    vol: sigma_n * (volLowerScale + rng() * (volUpperScale - volLowerScale)),
+  }));
+  const scores = new Float64Array(draws.length);
 
   // Build distribution points
   const rawPoints = prices.map(price => {
@@ -918,9 +882,15 @@ export function interpolateDistribution(
       source = 'markov';
     }
 
-    const samples = ciSamples.get(price)!.sort((a, b) => a - b);
-    const lo = samples[Math.floor(0.05 * samples.length)];
-    const hi = samples[Math.floor(0.95 * samples.length)];
+    let lo = probability, hi = probability;
+    if (draws.length && sigma_n > 0 && price > 0) {
+      const target = Math.log(price / currentPrice);
+      for (let i = 0; i < draws.length; i++) scores[i] = (draws[i].mu - target) / draws[i].vol;
+      scores.sort();
+      const quantile = (q: number) => studentTSurvival(1, 1, scores[Math.floor(q * scores.length)], 1, nu);
+      lo += (1 - anchorW) * (quantile(0.05) - markovEst);
+      hi += (1 - anchorW) * (quantile(0.95) - markovEst);
+    }
 
     // Apply CI widening multiplier (used when structural break detected)
     const halfWidth = (hi - lo) / 2;
@@ -943,6 +913,8 @@ export function interpolateDistribution(
   return rawPoints.map(({ anchorW: _anchorW, ...pt }, i) => ({
     ...pt,
     probability: pooled[i],
+    lowerBound: Math.max(0, pooled[i] - Math.max(0, pt.probability - pt.lowerBound)),
+    upperBound: Math.min(1, pooled[i] + Math.max(0, pt.upperBound - pt.probability)),
     source: pt.source === 'markov' && Math.abs(pooled[i] - pt.probability) > 1e-9 ? 'blend' as const : pt.source,
   }));
 }

@@ -101,18 +101,16 @@ export const RECOMMENDED_CONFIDENCE_THRESHOLD = FORECAST_LAB_MARKOV_PARAMETER_DE
 
 /**
  * Factor on the forecast's horizon drift (the distribution, its calibration and the trajectory), with the BUY/SELL
- * thresholds scaled to match so HOLD stays stable. The R²_OS validator stays unshrunk: its thresholds were set on
- * unshrunk predictions. The unshrunk drift was overconfident: forecasts with P(up) >= 0.65 averaged 0.72 but came
+ * thresholds scaled to match. The price-only R²_OS validator uses the same shrinkage.
+ * The unshrunk drift was overconfident: forecasts with P(up) >= 0.65 averaged 0.72 but came
  * true 43-66% of the time. The strongest shrink on the grid (0.25/0.5/0.75) that passed the live-config benchmark; on
  * 8 held-out tickers it improved Brier by 0.0067 (2026-11-23). FORECAST_VOL_SCALE then sets the interval width.
  */
 export const FORECAST_DRIFT_SHRINK = 0.5;
 
 /**
- * Factor on the forecast's horizon volatility (the distribution, its calibration and the trajectory). Over
- * 2021-2025 (14 tickers, 5-30d) the unscaled central intervals covered 88.8% / 94.0% / 98.6% at 90 / 95 / 99%,
- * short by a similar margin in every period; 1.05 brings them to 90.1% / 94.9% / 98.9% (the 90% interval at
- * 90.0 / 89.9 / 90.9 / 89.9 for 2021 / 2022 / 2023 / 2024-25) and lowers Brier slightly in every period (2026-11-26).
+ * Forecast volatility scale. On the 2021–2025 replay with the state-path
+ * variance correction, central 90/95/99% price intervals covered 90.6/95.2/99.0%.
  */
 export const FORECAST_VOL_SCALE = 1.05;
 export interface SentimentSignal {
@@ -194,9 +192,9 @@ export interface MarkovDistributionPoint {
   price: number;
   /** P(asset_price > this level) at the given horizon */
   probability: number;
-  /** 90% CI lower bound (Monte Carlo 5th percentile) */
+  /** Lower sensitivity bound after calibration and any widening */
   lowerBound: number;
-  /** 90% CI upper bound (Monte Carlo 95th percentile) */
+  /** Upper sensitivity bound after calibration and any widening */
   upperBound: number;
   /** How this distribution point was estimated */
   source: 'polymarket' | 'markov' | 'blend';
@@ -206,7 +204,7 @@ export interface MarkovDistributionPoint {
 export interface TrajectoryPoint {
   /** Day number (1, 2, ..., N) */
   day: number;
-  /** Regime-weighted mean price at this horizon */
+  /** Arithmetic mean price of simulated paths at this horizon */
   expectedPrice: number;
   /** 5th percentile price (lower 90% CI bound) */
   lowerBound: number;

@@ -26,11 +26,6 @@ def _patch_base_markov(monkeypatch: pytest.MonkeyPatch, regimes: list[str]) -> N
         "detect_structural_break",
         lambda *_args, **_kwargs: {"detected": False, "divergence": 0.0},
     )
-    monkeypatch.setattr(
-        wf,
-        "compute_markov_forecast",
-        lambda *_args, **_kwargs: {"bull": 0.5, "bear": 0.25, "sideways": 0.25},
-    )
 
 
 def _point(price: float, p_up: float = 0.5) -> SimpleNamespace:
@@ -137,11 +132,6 @@ def test_hmm_non_convergence_preserves_base_markov_forecast(monkeypatch: pytest.
         wf,
         "baum_welch",
         lambda *_args, **_kwargs: SimpleNamespace(converged=False),
-    )
-    monkeypatch.setattr(
-        wf,
-        "compute_markov_forecast",
-        lambda *_args, **_kwargs: {"bull": 0.7, "bear": 0.2, "sideways": 0.1},
     )
 
     captured: dict[str, object] = {}
@@ -402,7 +392,7 @@ def test_invalid_hmm_overlay_components_preserve_base_markov_forecast(
         monkeypatch.setitem(
             wf.ASSET_PROFILES,
             asset_profile,
-            SimpleNamespace(hmm_weight_multiplier=weight_multiplier),
+            SimpleNamespace(hmm_weight_multiplier=weight_multiplier, student_t_nu=3),
         )
 
     captured: dict[str, object] = {}
@@ -438,11 +428,6 @@ def test_window_forecast_p_up_matches_final_trajectory_without_calibration(
 ):
     regimes = ["bull", "bull", "bear", "sideways", "bull", "bear"]
     _patch_base_markov(monkeypatch, regimes)
-    monkeypatch.setattr(
-        wf,
-        "compute_markov_forecast",
-        lambda *_args, **_kwargs: {"bull": 1.0, "bear": 0.0, "sideways": 0.0},
-    )
 
     monkeypatch.setattr(
         wf,
@@ -598,14 +583,12 @@ def test_window_forecast_passes_hmm_daily_emission_payload_as_per_day_override(
 
 @pytest.mark.parametrize(
     ("break_detected", "asset_profile", "uses_estimate"),
-    [(False, "equity", True), (True, "equity", False), (False, "crypto", False)],
+    [(False, "equity", True), (True, "equity", False), (False, "crypto", True), (True, "crypto", False)],
 )
-def test_window_forecast_uses_forecast_estimate_without_break_for_non_crypto(
+def test_window_forecast_uses_forecast_estimate_without_break(
     monkeypatch: pytest.MonkeyPatch, break_detected: bool, asset_profile: str, uses_estimate: bool,
 ):
-    # Mirrors TS: without a break a non-crypto P is the forecast estimate (undecayed counts under a Dirichlet
-    # prior centred on the default matrix); with a break, or for crypto, it is the default. Entropy describes
-    # the decayed estimate.
+    # The forecast matrix depends on the break. Entropy still describes the decayed fit.
     regimes = ["bull", "bull", "bear", "sideways", "bull", "bear"]
     _patch_base_markov(monkeypatch, regimes)
     sentinel = np.full((3, 3), 1.0 / 3.0)

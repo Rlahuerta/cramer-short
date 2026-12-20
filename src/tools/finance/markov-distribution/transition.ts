@@ -85,20 +85,12 @@ export function estimateTransitionMatrix(
   return result;
 }
 
-/** Pseudo-transitions per row behind the forecast's no-break matrix: the weakest prior on the Step 3.1 grid
- *  (10/30/60/100/300) that was no-harm both on the live-config benchmark and on 8 held-out tickers
- *  (2026-11-23; 30 failed the held-out HOLD limit). */
+// The default matrix is intentionally sticky when data is insufficient.
+// For a fitted row, distribute prior mass evenly so persistence must be observed.
 export const FORECAST_TRANSITION_PRIOR_STRENGTH = 100;
 
-/**
- * The transition matrix a forecast uses when no structural break is detected, and the one its R²_OS validator
- * fits on each training slice: undecayed transition counts under a Dirichlet prior centred on the default
- * matrix, so a row moves from the default toward its observed frequencies as its transitions add up. The bare
- * estimate overfits a short window (its stationary mix extrapolates the window's drift), and the default alone
- * ignores the data.
- */
 export function estimateForecastTransitionMatrix(states: RegimeState[]): TransitionMatrix {
-  return estimateTransitionMatrix(states, undefined, 30, 1.0, false, FORECAST_TRANSITION_PRIOR_STRENGTH);
+  return estimateTransitionMatrix(states, FORECAST_TRANSITION_PRIOR_STRENGTH / NUM_STATES, 30, 1);
 }
 
 export function estimateConditionalTransitionMatrices(
@@ -266,6 +258,7 @@ function validateTransitionMatrix(P: number[][]): void {
     throw new Error('Transition matrix must be square');
   }
   for (const row of P) {
+    if (!row.every(Number.isFinite)) throw new Error('Transition matrix entries must be finite');
     const sum = row.reduce((acc, v) => acc + v, 0);
     if (Math.abs(sum - 1.0) > 1e-10) throw new Error('Transition matrix rows must sum to 1');
     if (row.some(v => v < -1e-12)) throw new Error('Transition matrix entries must be nonnegative');
@@ -291,7 +284,7 @@ export function isIrreducible(P: TransitionMatrix, tol = 1e-12): boolean {
 
 export function stationaryDistribution(
   P: TransitionMatrix,
-  maxIterations = 1000,
+  _maxIterations = 1000, // Retained for compatibility with the iterative implementation.
   tolerance = 1e-10,
 ): number[] {
   validateTransitionMatrix(P);
@@ -300,16 +293,29 @@ export function stationaryDistribution(
   }
 
   const n = P.length;
-  let pi = Array(n).fill(1 / n);
-
-  for (let iter = 0; iter < maxIterations; iter++) {
-    const nextPi = matMul([pi], P)[0];
-    const delta = nextPi.reduce((sum, v, i) => sum + Math.abs(v - pi[i]), 0);
-    if (delta < tolerance) return nextPi;
-    pi = nextPi;
+  // Solve (Pᵀ − I)π = 0 with the last equation replaced by sum(π) = 1.
+  // Power iteration can oscillate or converge arbitrarily slowly.
+  const a = P.map((_, i) => [
+    ...P.map((row, j) => i === n - 1 ? 1 : row[i] - Number(i === j)), Number(i === n - 1),
+  ]);
+  for (let j = 0; j < n; j++) {
+    let pivot = j;
+    for (let i = j + 1; i < n; i++) if (Math.abs(a[i][j]) > Math.abs(a[pivot][j])) pivot = i;
+    [a[j], a[pivot]] = [a[pivot], a[j]];
+    const divisor = a[j][j];
+    for (let k = j; k <= n; k++) a[j][k] /= divisor;
+    for (let i = 0; i < n; i++) {
+      if (i === j) continue;
+      const factor = a[i][j];
+      for (let k = j; k <= n; k++) a[i][k] -= factor * a[j][k];
+    }
   }
-
-  throw new Error(`Stationary distribution did not converge in ${maxIterations} iterations`);
+  const pi = a.map(row => row[n]);
+  const next = matMul([pi], P)[0];
+  if (pi.some((x, i) => !Number.isFinite(x) || x < -tolerance || Math.abs(next[i] - x) > tolerance)) {
+    throw new Error('Invalid stationary distribution residual');
+  }
+  return pi;
 }
 
 /**
@@ -326,8 +332,7 @@ export function stationaryDistribution(
  * eigenvector, so the projection cancelled the iterate immediately (the
  * default matrix's true ρ = 0.4 came back as 0).
  *
- * ρ determines mixing time: exp(−ρ×n) is how quickly the chain forgets its
- * initial state. Small ρ → fast mixing, Markov signal decays quickly.
+ * The anchor blend uses ρⁿ as a persistence weight at horizon n.
  *
  * Returns a value in [0, 1].
  */

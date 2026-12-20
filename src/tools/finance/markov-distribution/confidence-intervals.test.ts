@@ -573,7 +573,7 @@ describe('computeTrajectory', () => {
       flatStats,
       'bull',
       0,
-      { drift: 0.01, vol: 0.001, weight: 1 },
+      { drift: 0.01, vol: 0, weight: 1 },
       200,
     );
 
@@ -673,11 +673,11 @@ describe('computeTrajectory', () => {
       .toBeCloseTo(1.5, 10);
   });
 
-  it('keeps expectedPrice mean-based when empiricalDailyVol widens the interval', () => {
+  it('uses the arithmetic path mean when a volatility floor widens the interval', () => {
     const baseline = computeTrajectory(100, 14, P, regimeStats, 'bull', 0, undefined, 4000, 5);
     const widened = computeTrajectory(100, 14, P, regimeStats, 'bull', 0, undefined, 4000, 5, 0.25);
 
-    expect(widened[13].expectedPrice).toBe(baseline[13].expectedPrice);
+    expect(widened[13].expectedPrice).toBeGreaterThan(baseline[13].expectedPrice);
     expect(widened[13].upperBound - widened[13].lowerBound)
       .toBeGreaterThan(baseline[13].upperBound - baseline[13].lowerBound);
   });
@@ -715,21 +715,13 @@ describe('computeTrajectory', () => {
     });
 
     it('widens a narrowed day symmetrically about its own midpoint without pinning either bound', () => {
-      // Seed 76 raw samples: day 11 [83.29, 121.19], day 12 [83.24, 120.41] (narrower), day 13 [83.41, 121.56].
-      const traj = seeded(76);
-      const [day11, day12, day13] = [traj[10], traj[11], traj[12]];
-
-      expect([day11.lowerBound, day11.upperBound]).toEqual([83.29, 121.19]); // unaffected day
-      expect([day13.lowerBound, day13.upperBound]).toEqual([83.41, 121.56]); // already wide enough
-
-      // Widened to exactly the previous day's width (no extra cent to compound the next day), about
-      // its own midpoint to within the half cent that an odd gap cannot split evenly.
-      expect(day12.upperBound - day12.lowerBound).toBeCloseTo(day11.upperBound - day11.lowerBound, 9);
-      expect(Math.abs((day12.lowerBound + day12.upperBound) / 2 - (83.24 + 120.41) / 2)).toBeLessThanOrEqual(0.005 + 1e-9);
-      expect(day12.lowerBound).toBeLessThan(83.24);
-      expect(day12.upperBound).toBeGreaterThan(120.41);
-      // Not the old per-bound "never retreat" clamp: the upper bound may sit below the previous day's.
-      expect(day12.upperBound).toBeLessThan(day11.upperBound);
+      // Raw day 12 narrowed to [83.24, 120.41] after [83.29, 121.19].
+      const [lower, upper] = widenBandToWidth(8324, 12041, 12119 - 8329);
+      expect(upper - lower).toBe(12119 - 8329);
+      expect(Math.abs(lower + upper - (8324 + 12041))).toBeLessThanOrEqual(1);
+      expect(lower).toBeLessThan(8324);
+      expect(upper).toBeGreaterThan(12041);
+      expect(upper).toBeLessThan(12119);
     });
 
     it('keeps the lower bound at or above 0.01 when widening a band that the CI scale already floored', () => {
@@ -1206,7 +1198,8 @@ describe('forecast drift scale', () => {
       1e6, 10, P, stats, 'bull', 0.001, hmm, 200, 5, undefined, undefined, undefined, undefined, 1, 3, scale,
     );
     const full = run(), half = run(0.5);
-    expect(Math.log(half[9].expectedPrice / 1e6)).toBeCloseTo(0.5 * Math.log(full[9].expectedPrice / 1e6), 7);
+    const drift = computeHorizonDriftVol(10, P, stats, 'bull', 0.001, hmm).mu_n;
+    expect(Math.log(half[9].expectedPrice / full[9].expectedPrice)).toBeCloseTo(-0.5 * drift, 7);
   });
 });
 
@@ -1223,10 +1216,13 @@ describe('forecast volatility scale', () => {
     expect(computeHorizonDriftVol(9, P, flat, 'bull').sigma_n).toBeCloseTo(0.02 * 3 * 1.05, 12);
   });
 
-  it('widens the trajectory by the same factor, so its day-h P(up) matches the distribution', () => {
-    const traj = computeTrajectory(100, 9, P, flat, 'bull', 0, undefined, 200, 5);
-    // The trajectory rounds P(up) to 3 decimals; unscaled it would be about 0.007 higher.
-    expect(traj[8].pUp).toBeCloseTo(studentTSurvival(100, 100, 9 * 0.003, 0.02 * 3 * 1.05, 5), 3);
+  it('applies the same volatility scale to the simulated daily shocks', () => {
+    const run = (scale: number) => computeTrajectory(100, 9, P, flat, 'bull', 0, undefined, 200, 5,
+      undefined, undefined, undefined, Array(9).fill(scale), 1, 2026)[8];
+    const regular = run(1), double = run(2);
+    const center = 100 * Math.exp(9 * 0.003);
+    expect(double.upperBound).toBeCloseTo(regular.upperBound ** 2 / center, 1);
+    expect(double.lowerBound).toBeCloseTo(regular.lowerBound ** 2 / center, 1);
   });
 });
 

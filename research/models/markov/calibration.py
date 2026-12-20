@@ -197,6 +197,10 @@ def calibrate_probabilities(
 
     for index in range(len(calibrated) - 2, -1, -1):
         if calibrated[index]["probability"] < calibrated[index + 1]["probability"]:
-            calibrated[index]["probability"] = calibrated[index + 1]["probability"]
+            point = calibrated[index]
+            point["probability"] = calibrated[index + 1]["probability"]
+            point["upperBound"] = max(point["upperBound"], point["probability"])
+            if "upper_bound" in point:
+                point["upper_bound"] = point["upperBound"]
 
     return calibrated

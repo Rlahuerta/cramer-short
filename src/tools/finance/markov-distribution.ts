@@ -599,22 +599,14 @@ export interface MarkovDistributionResult {
     regimeState: RegimeState;
     sentimentAdjustment: number;
     historicalDays: number;
-    /** exp(−ρ×n): near 1 = Markov-dominant, near 0 = Polymarket-anchor-dominant */
+    /** ρⁿ: near 1 = Markov-dominant, near 0 = Polymarket-anchor-dominant */
     mixingTimeWeight: number;
-    /** Second-largest absolute eigenvalue of the transition matrix (spectral gap) */
+    /** Second-largest eigenvalue magnitude of the transition matrix */
     secondEigenvalue: number;
     /**
-     * Excess out-of-sample R² (Markov R² minus historical-mean baseline R²).
-     *
-     * Positive ⇒ Markov beats the naive "predict the historical mean every day"
-     * baseline; near zero ⇒ the regime model is essentially recovering the mean
-     * return; negative ⇒ the regime model underperforms the constant-mean prior.
-     *
-     * This is *not* the raw R²_OS (which would be vs. naive mean-zero return).
-     * Confidence-gating logic in `computePredictionConfidence` uses 0.05 as the
-     * threshold for "meaningful improvement over baseline".
-     *
-     * `null` if there is no held-out window (insufficient history).
+     * Price-only Markov R²_OS = 1 − SSE(model) / SSE(training-mean benchmark).
+     * Positive values beat the benchmark. Missing history or zero benchmark
+     * error gives null. Overlays and calibration are scored separately in replays.
      */
     outOfSampleR2: number | null;
     validationMetric: 'daily_return' | 'horizon_return';
@@ -651,8 +643,7 @@ export interface MarkovDistributionResult {
     anchorCoverage: AnchorCoverageDiagnostic;
     /** Richer anchor diagnostics for abstain / low-trust reporting */
     anchorInspection: AnchorInspectionDiagnostic;
-    /** Goodness-of-fit: chi-squared p-value comparing observed vs expected transitions.
-     *  Low p-value (< 0.05) means the Markov assumption is a poor fit. null if insufficient data. */
+    /** Bootstrap test for second-order dependence, skipped on breaks and insufficient data. */
     goodnessOfFit: GoodnessOfFitResult | null;
     /** HMM fitting metadata (null if HMM was not attempted) */
     hmm: {
@@ -1985,17 +1976,8 @@ export function mergeAnchorsWithCrossPlatformValidation(
 
 
 
-/**
- * Walk-forward validation that returns *excess* out-of-sample R² —
- * `R²_OS(Markov forecast)` minus `R²_OS(historical-mean baseline)`.
- *
- * The naming `r2os` is retained internally for backward compatibility, but the
- * value semantically represents EXCESS R² over the constant-mean baseline.
- * Callers should label downstream output accordingly (the public `metadata`
- * field `outOfSampleR2` documents this explicitly).
- */
+// Score the price-only Markov arm on non-overlapping horizons when possible.
 function computeValidationR2OS(params: {
-  assetType: AssetProfile['type'];
   horizon: number;
   regimeSeq: RegimeState[];
   logReturns: number[];
@@ -2004,13 +1986,16 @@ function computeValidationR2OS(params: {
   returnThresholdMultiplier: number;
   assetProfile: AssetProfile;
   /** The estimator behind the forecast's matrix, fitted on each training slice so the gate validates that model. */
-  estimateTrainMatrix: (states: RegimeState[]) => TransitionMatrix;
+  estimateTrainMatrix: (states: RegimeState[], simple: number[]) => TransitionMatrix;
+  useStartStateMixture: boolean;
 }): { r2os: number | null; validationMetric: 'daily_return' | 'horizon_return' } {
   const {
-    assetType, horizon, regimeSeq, logReturns, returns, returnThresholdMultiplier, assetProfile, estimateTrainMatrix,
+    horizon, regimeSeq, logReturns, returns, returnThresholdMultiplier, assetProfile, estimateTrainMatrix,
   } = params;
 
-  const useHorizonValidator = assetType === 'crypto' && horizon >= 7 && horizon <= 14;
+  const startMixture = (states: RegimeState[]) => params.useStartStateMixture
+    ? computeStartStateMixture(states.slice(-5)) : undefined;
+  const useHorizonValidator = horizon > 1 && logReturns.length >= Math.max(50, 30 + 6 * horizon);
   if (useHorizonValidator) {
     const heldoutDays = Math.min(logReturns.length - 30, Math.max(12 * horizon, 84));
     if (logReturns.length >= 30 + heldoutDays) {
@@ -2027,20 +2012,15 @@ function computeValidationR2OS(params: {
         const trainLogReturns = logReturns.slice(0, start);
         if (trainStates.length < 20 || trainLogReturns.length < 20) continue;
 
-        const trainP = estimateTrainMatrix(trainStates);
+        const trainP = estimateTrainMatrix(trainStates, trainSimpleReturns);
         const trainRegimeStats = estimateRegimeStats(trainLogReturns, trainStates, assetProfile.maxDailyDrift);
         const lastTrainState = trainStates[trainStates.length - 1];
         const trainMean = trainLogReturns.reduce((s, v) => s + v, 0) / trainLogReturns.length;
         const realizedHorizonReturn = logReturns.slice(start, start + horizon).reduce((s, v) => s + v, 0);
-        // Unshrunk on purpose: the gate asks whether the regime structure beats the mean, and its thresholds were
-        // set on unshrunk predictions (a uniform shrink would lift R² toward 0 mechanically).
+        // Validate the price-only Markov arm using the same origin and drift shrink.
         const { mu_n } = computeHorizonDriftVol(
-          horizon,
-          trainP,
-          trainRegimeStats,
-          lastTrainState,
-          0,
-          undefined,
+          horizon, trainP, trainRegimeStats, lastTrainState, 0, undefined, startMixture(trainStates),
+          undefined, undefined, undefined, undefined, FORECAST_DRIFT_SHRINK,
         );
 
         actuals.push(realizedHorizonReturn);
@@ -2050,7 +2030,7 @@ function computeValidationR2OS(params: {
 
       if (actuals.length >= 6) {
         return {
-          r2os: computeR2OS(actuals, predicted) - computeR2OS(actuals, baseline),
+          r2os: computeR2OS(actuals, predicted, baseline),
           validationMetric: 'horizon_return',
         };
       }
@@ -2066,20 +2046,18 @@ function computeValidationR2OS(params: {
     const trainReturns = logReturns.slice(0, -minHeldOut);
     const testReturns  = logReturns.slice(-minHeldOut);
 
-    const trainP    = estimateTrainMatrix(trainStates);
+    const trainP    = estimateTrainMatrix(trainStates, trainSimpleReturns);
     const trainRegimeStats = estimateRegimeStats(trainReturns, trainStates, assetProfile.maxDailyDrift);
     const trainMean = trainReturns.reduce((s, v) => s + v, 0) / trainReturns.length;
     const predicted = testReturns.map((_, i) => {
-      const Pn = matPow(trainP, i + 1);
-      const stateIdx = STATE_INDEX[trainStates[trainStates.length - 1]];
-      const weights  = Pn[stateIdx];
-      return REGIME_STATES.reduce(
+      const weights = computeTerminalStateWeights(i + 1, trainP, trainStates.at(-1)!, startMixture(trainStates));
+      return FORECAST_DRIFT_SHRINK * REGIME_STATES.reduce(
         (s, state, j) => s + weights[j] * trainRegimeStats[state].meanReturn, 0,
       );
     });
     const baseline = Array(minHeldOut).fill(trainMean);
     return {
-      r2os: computeR2OS(testReturns, predicted) - computeR2OS(testReturns, baseline),
+      r2os: computeR2OS(testReturns, predicted, baseline),
       validationMetric: 'daily_return',
     };
   }
@@ -2132,8 +2110,7 @@ export function isCompositeValidationAcceptable(options: {
     && options.anchorCoverage.trustedAnchors >= 1
     && typeof options.outOfSampleR2 === 'number'
     && Number.isFinite(options.outOfSampleR2)
-    && options.outOfSampleR2 >= -0.06
-    && (options.goodnessOfFit?.passes ?? true);
+    && options.outOfSampleR2 >= -0.06;
 
   return compositeCryptoValidation;
 }
@@ -2151,12 +2128,10 @@ export function shouldEmitContextOnlyCanonical(options: {
     options.outOfSampleR2 === null || !Number.isFinite(options.outOfSampleR2);
   const supportiveAnchors =
     options.anchorCoverage.quality === 'good' && options.anchorCoverage.trustedAnchors >= 2;
-  const fitSupportive = options.goodnessOfFit?.passes ?? true;
 
   return cryptoShortHorizon
     && validationUnavailable
-    && supportiveAnchors
-    && fitSupportive;
+    && supportiveAnchors;
 }
 
 // ---------------------------------------------------------------------------
@@ -2317,6 +2292,7 @@ export function calibrateProbabilities(
   for (let i = calibrated.length - 2; i >= 0; i--) {
     if (calibrated[i].probability < calibrated[i + 1].probability) {
       calibrated[i].probability = calibrated[i + 1].probability;
+      calibrated[i].upperBound = Math.max(calibrated[i].upperBound, calibrated[i].probability);
     }
   }
 
@@ -2542,6 +2518,20 @@ export function interpolateSurvival(
     }
   }
   return 0.0;
+}
+
+function blendDecisionDistributions(a: MarkovDistributionPoint[], b: MarkovDistributionPoint[]): MarkovDistributionPoint[] {
+  const prices = [...new Set([...a, ...b].map(p => p.price))].sort((x, y) => x - y);
+  const average = (key: 'probability' | 'lowerBound' | 'upperBound') => {
+    const curves = [a, b].map(points => points.map(p => ({ ...p, probability: p[key] })));
+    return (price: number) => (interpolateSurvival(curves[0], price) + interpolateSurvival(curves[1], price)) / 2;
+  };
+  const probability = average('probability');
+  const lower = average('lowerBound');
+  const upper = average('upperBound');
+  return prices.map(price => ({
+    price, probability: probability(price), lowerBound: lower(price), upperBound: upper(price), source: 'blend',
+  }));
 }
 
 function zScoreAgainstHistory(history: readonly number[] | undefined, value: number): number | null {
@@ -2793,12 +2783,11 @@ export function computeActionSignal(
   let actionBuyThr: number;
   let actionSellThr: number;
   if (recentVol && recentVol > 0) {
-    // Lower thresholds → more BUY/SELL signals (fewer HOLDs).
-    // In bullish markets, HOLD is usually wrong (actual returns are +3-10%),
-    // so converting uncertain HOLDs to BUYs improves directional accuracy.
+    // Scale the entire threshold, including its minimum. Otherwise drift
+    // shrinkage doubles the effective minimum on low-volatility windows.
     const volScaled = recentVol * Math.sqrt(horizon);
-    actionBuyThr  = Math.max(0.001, 0.08 * volScaled * actionThresholdScale);
-    actionSellThr = Math.max(0.001, 0.06 * volScaled * actionThresholdScale);
+    actionBuyThr  = Math.max(0.001, 0.08 * volScaled) * actionThresholdScale;
+    actionSellThr = Math.max(0.001, 0.06 * volScaled) * actionThresholdScale;
   } else {
     actionBuyThr  = (horizon <= 7 ? 0.003 : horizon <= 30 ? 0.005 : 0.008) * actionThresholdScale;
     actionSellThr = (horizon <= 7 ? 0.002 : horizon <= 30 ? 0.003 : 0.005) * actionThresholdScale;
@@ -2840,11 +2829,8 @@ export function computeActionSignal(
     const downScenarios = (scenarios.buckets[0]?.probability ?? 0) + (scenarios.buckets[1]?.probability ?? 0);
 
     if (recommendation === 'BUY') {
-      // Gate 1: only a clearly bearish CDF plus unfavorable reward/risk can veto BUY.
-      // Near-coinflip P(up) can coexist with positive expected return in skewed
-      // distributions, so weak median/mean disagreement should lower confidence
-      // rather than flip the trade side.
-      if (pUp < 0.45 && riskRewardRatio < 1) {
+      // A fat upside tail can raise both mean and reward/risk despite a clearly bearish median.
+      if (pUp < 0.45) {
         recommendation = 'HOLD';
       }
       // Gate 2: downside scenarios exceed upside by >5pp → bearish tilt → downgrade
@@ -2852,8 +2838,7 @@ export function computeActionSignal(
         recommendation = 'HOLD';
       }
     } else if (recommendation === 'SELL') {
-      // Mirror: only a clearly bullish CDF plus favorable reward/risk can veto SELL.
-      if (pUp > 0.55 && riskRewardRatio > 1) {
+      if (pUp > 0.55) {
         recommendation = 'HOLD';
       }
       // Mirror: upside scenarios exceed downside by >5pp → bullish tilt → downgrade
@@ -3148,7 +3133,7 @@ export function computeBaseRateFloor(
   }
 
   const bearMargin = Math.max(clampBase, Math.min(clampCap, clampBase + (baseRate - 0.5) * scale));
-  const pUpFloor = Math.max(floorMin, calibrationCenter - bearMargin);
+  const pUpFloor = Math.max(floorMin, Math.min(0.80, calibrationCenter) - bearMargin);
 
   return { bearMargin, pUpFloor };
 }
@@ -3202,6 +3187,8 @@ function assertPositiveFinitePrices(currentPrice: number, historicalPrices: read
  * so it can be unit-tested directly without mocking the tool framework.
  */
 export async function computeMarkovDistribution(params: {
+  /** The walk-forward engine can reuse the same training fit across forecast horizons. */
+  fitHmm?: typeof baumWelch;
   ticker: string;
   horizon: number;
   currentPrice: number;
@@ -3597,44 +3584,31 @@ export async function computeMarkovDistribution(params: {
     : { detected: false, divergence: 0, firstHalfMatrix: buildDefaultMatrix(), secondHalfMatrix: buildDefaultMatrix() };
 
   // --- Transition matrix ---
-  // Without a break a non-crypto forecast uses the decay-free estimate under a Dirichlet prior centred on the
-  // default matrix (estimateForecastTransitionMatrix). The bare decayed estimate measured worse Brier than the
-  // default (+0.0019 on the live-config benchmark) because its stationary mix extrapolates the window's drift;
-  // the prior keeps the default's cancelling mix until a row has enough transitions. The R²_OS gate validates
-  // this same estimator. Crypto keeps the default matrix (on BTC without the xiphos profile the estimate raised
-  // HOLD by 2.1pp, over the 2pp limit), as does any forecast with a break.
+  // Share the matrix selection rule between the forecast and each validation split.
   const metaRegimeTransitions = params.useMetaRegime === true && params.useConditionalTransitions === true;
-  const noBreakUsesForecastEstimate = !metaRegimeTransitions && assetProfile.type !== 'crypto';
   const estimatedP = estimateTransitionMatrix(regimeSeq, undefined, 30, effectiveTransitionDecay);
-  let P: TransitionMatrix;
-  if (breakResult.detected) {
-    // Structural break detected: replace or blend the estimated matrix
-    if (breakFallbackCandidate) {
-      // Phase 5: apply hybrid fallback candidate (backtest-only)
-      P = applyBreakFallbackCandidate(estimatedP, breakResult.divergence, breakFallbackCandidate, assetProfile.type);
-    } else {
-      P = buildDefaultMatrix();
+  const selectMatrix = (
+    states: RegimeState[], simple: number[],
+    change = detectStructuralBreak(states, effectiveBreakDivergenceThreshold, 0.1, effectiveTransitionDecay),
+  ): TransitionMatrix => {
+    if (change.detected) {
+      return breakFallbackCandidate
+        ? applyBreakFallbackCandidate(estimateTransitionMatrix(states, undefined, 30, effectiveTransitionDecay),
+            change.divergence, breakFallbackCandidate, assetProfile.type)
+        : buildDefaultMatrix();
     }
-  } else {
     if (metaRegimeTransitions) {
-      // Conditional transitions only override the non-break estimated-matrix path.
-      const metaRegime = new MetaRegimeDetector().fit(returns);
-      const conditionalMatrices = estimateConditionalTransitionMatrices(
-        regimeSeq,
-        metaRegime.environment_sequence,
-        undefined,
-        effectiveTransitionDecay,
-      );
-      P = metaRegime.current_environment
-        ? conditionalMatrices[metaRegime.current_environment] ?? estimateTransitionMatrix(regimeSeq, undefined, 30, effectiveTransitionDecay)
-        : estimateTransitionMatrix(regimeSeq, undefined, 30, effectiveTransitionDecay);
-    } else {
-      P = noBreakUsesForecastEstimate ? estimateForecastTransitionMatrix(regimeSeq) : buildDefaultMatrix();
+      const env = new MetaRegimeDetector().fit(simple);
+      const matrices = estimateConditionalTransitionMatrices(states, env.environment_sequence, undefined, effectiveTransitionDecay);
+      return (env.current_environment && matrices[env.current_environment])
+        ?? estimateTransitionMatrix(states, undefined, 30, effectiveTransitionDecay);
     }
-  }
+    return estimateForecastTransitionMatrix(states);
+  };
+  let P = selectMatrix(regimeSeq, returns, breakResult);
 
   // Goodness of fit and transition entropy describe the estimated chain, not the shrunk P.
-  const gofResult = breakResult.detected ? null : transitionGoodnessOfFit(regimeSeq, estimatedP);
+  const gofResult = breakResult.detected ? null : transitionGoodnessOfFit(regimeSeq);
 
   // --- Sentiment adjustment ---
   const sentimentSignal = normalizedSentiment ?? { bullish: 0.5, bearish: 0.5 };
@@ -3787,7 +3761,8 @@ export async function computeMarkovDistribution(params: {
       // overlay off; 400 converges them all (live-config benchmark, 2026-11-23).
       // Log returns, so the state means are the log drift the override feeds (simple returns overstate it by ~σ²/2).
       const logReturns = returns.map(r => Math.log1p(r));
-      const hmmResult = baumWelch(logReturns, 3, 400, 1e-3);
+      const fitHmm = params.fitHmm ?? baumWelch;
+      const hmmResult = fitHmm(logReturns, 3, 400, 1e-3);
       if (!hmmResult.converged) {
         hmmMeta = {
           converged: false,
@@ -3851,7 +3826,7 @@ export async function computeMarkovDistribution(params: {
         let volScaleUsable = true;
         if (rollingVol.length >= HMM_MIN_OBS) {
           try {
-            const volHmm = baumWelch(rollingVol, 2, 30, 1e-3);
+            const volHmm = fitHmm(rollingVol, 2, 30, 1e-3);
             if (volHmm.converged) {
               volRegimeConverged = true;
               const volForecast = hmmPredict(rollingVol, volHmm.params, Math.min(horizon, 20));
@@ -4029,7 +4004,7 @@ export async function computeMarkovDistribution(params: {
       for (let i = 0; i < nHorizonReturns; i++) {
         const state = seq4[i] as keyof typeof upTotals;
         let ret = 0;
-        for (let j = 1; j <= horizon; j++) ret += returns[i + j];
+        for (let j = 1; j <= horizon; j++) ret += logReturns[i + j];
         const weight = Math.pow(decay, nHorizonReturns - 1 - i);
         upTotals[state] += weight;
         if (ret > 0) upHits[state] += weight;
@@ -4042,11 +4017,7 @@ export async function computeMarkovDistribution(params: {
         sideways_chop: upTotals.sideways_chop > 0 ? upHits.sideways_chop / upTotals.sideways_chop : 0.5,
       };
 
-      conditionalPUp_experiment =
-        w4[0] * upRates4.bull +
-        w4[1] * upRates4.bear +
-        w4[2] * upRates4.sideways_coil +
-        w4[3] * upRates4.sideways_chop;
+      conditionalPUp_experiment = upRates4[seq4[seq4.length - 1] as keyof typeof upRates4];
     }
   }
 
@@ -4260,7 +4231,8 @@ export async function computeMarkovDistribution(params: {
     ? (pr3gCryptoShortHorizonDecay ?? pr3gDefaultDecay ?? assetProfile.decayRate)
     : undefined;
   const regimeUpRates = computeRegimeUpRates(regimeSeq, logReturns, horizon, pr3gDecayRate);
-  const stateWeightsForUp = forecastAdjustedStateWeights;
+  // Each rate already describes the next h days from its conditioning state.
+  const stateWeightsForUp = computeTerminalStateWeights(0, effectiveP, currentRegime, effectiveMixture);
 
   const conditionalPUp = (sidewaysSplitSafe && conditionalPUp_experiment !== undefined)
     ? conditionalPUp_experiment
@@ -4346,27 +4318,6 @@ export async function computeMarkovDistribution(params: {
     applyBaseRateFloor(distribution, currentPrice, pUpFloor);
   }
 
-  // Trade-facing decision surface. The BTC live-policy direction floors were tuned on the
-  // pre-fix distribution: daily profile nu and an additive base-rate floor, whose deficit
-  // mass above the grid top lifts expected return so floored steps lean BUY. BUY/SELL/HOLD
-  // stays on that surface; intervals and P(up) read `distribution`. Same grid as
-  // rawDistribution, so it borrows that Monte Carlo CI band instead of sampling its own.
-  const legacyRawDistribution = interpolateDistribution(
-    currentPrice, horizon, effectiveP, regimeStats, currentRegime, blendAnchors, rho,
-    20, 0, effectiveCiWidthMultiplier, combinedDriftAdj, hmmOverride, gridDailyVol, effectiveMixture,
-    assetProfile.studentTNu, regimeSpecificSigma, regimeSpecificSigmaThreshold,
-    logReturns.length, garchScalesForDistribution, forecastAdjustedStateWeights, undefined, FORECAST_DRIFT_SHRINK,
-    forecastVolScale, anchorLocationDrift,
-  ).map((pt, i) => ({ ...pt, lowerBound: rawDistribution[i].lowerBound, upperBound: rawDistribution[i].upperBound }));
-  const legacyDistribution = calibrateProbabilities(legacyRawDistribution, {
-    ...calibrationOptions,
-    nu: assetProfile.studentTNu,
-  });
-  const legacyFloorDeficit = pUpFloor - interpolateSurvival(legacyDistribution, currentPrice);
-  if (legacyFloorDeficit > 0) {
-    for (const pt of legacyDistribution) pt.probability = Math.min(1.0, pt.probability + legacyFloorDeficit);
-  }
-
   // --- P(up) from both raw and calibrated distributions for confidence scoring ---
   // Raw P(up) reflects model's actual signal strength BEFORE calibration compresses it.
   // This gives a much more discriminative decisiveness score.
@@ -4381,7 +4332,7 @@ export async function computeMarkovDistribution(params: {
     const recalibrated = applyRegimePlatt(calPUp, currentRegime, regimePlattFits);
     if (Math.abs(recalibrated - calPUp) > 1e-9) {
       const delta = recalibrated - calPUp;
-      for (const pt of [...distribution, ...legacyDistribution]) {
+      for (const pt of distribution) {
         pt.probability = Math.max(0, Math.min(1, pt.probability + delta));
         if (pt.lowerBound != null) pt.lowerBound = Math.max(0, Math.min(1, pt.lowerBound + delta));
         if (pt.upperBound != null) pt.upperBound = Math.max(0, Math.min(1, pt.upperBound + delta));
@@ -4391,27 +4342,23 @@ export async function computeMarkovDistribution(params: {
     }
   }
 
-  // Recent daily volatility (20-day std of daily returns)
+  // Recent daily volatility (20-day RMS of daily returns)
   const recentDailyVol = returns.length >= 20
     ? Math.sqrt(returns.slice(-20).reduce((s, v) => s + v * v, 0) / 20)
     : undefined;
 
   const anchorCoverage = assessAnchorCoverage(polymarketAnchors, currentPrice, { ticker, horizonDays: horizon });
 
-  // --- Optional R²_OS (leave-one-out on training tail) ---
+  // --- Causal price-only Markov validation on the training tail ---
   const validation = computeValidationR2OS({
-    assetType: assetProfile.type,
     horizon,
     regimeSeq,
     logReturns,
     returns,
     returnThresholdMultiplier: effectiveReturnThresholdMultiplier,
     assetProfile,
-    // Meta-regime conditional matrices are not refitted per slice, and crypto forecasts with the default matrix;
-    // those gates keep the decayed estimate.
-    estimateTrainMatrix: noBreakUsesForecastEstimate
-      ? estimateForecastTransitionMatrix
-      : (states) => estimateTransitionMatrix(states, undefined, 30, effectiveTransitionDecay),
+    estimateTrainMatrix: selectMatrix,
+    useStartStateMixture,
   });
   const r2os = validation.r2os;
 
@@ -4542,39 +4489,8 @@ export async function computeMarkovDistribution(params: {
       FORECAST_DRIFT_SHRINK,
     );
 
-    // Align trajectory P(Up) with the calibrated CDF at the horizon day.
-    // The trajectory computes P(Up) independently (uncalibrated), which can
-    // diverge from the calibrated distribution. Override the horizon day and
-    // interpolate the days before it to maintain monotone consistency. calPUp is
-    // the horizon's value, so it is only aligned when that day is in the
-    // trajectory (trajectoryDays is independent of horizon and capped at 30);
-    // days past the horizon stay on the raw trajectory.
-    const horizonIdx = horizon - 1;
-    if (horizonIdx < trajectoryResult.length) {
-      const calibratedPUpFinal = calPUp;
-      const lastIdx = horizonIdx;
-      const rawFinalPUp = trajectoryResult[lastIdx].pUp;
-      // Only override if they diverge by more than 2pp (avoid unnecessary perturbation)
-      if (Math.abs(rawFinalPUp - calibratedPUpFinal) > 0.02) {
-        // Anchor day-0 to the regime-conditional single-step P(up) instead of
-        // an uninformative 0.5. The trajectory's first day reflects the current
-        // regime's empirical up-rate (already weighted by recency via decay
-        // when usePr3gRecency is enabled), which is the correct prior over
-        // tomorrow's direction. Falling back to 0.5 only when no rate is
-        // available for the current regime.
-        const startPUp = (() => {
-          const r = regimeUpRates[currentRegime];
-          return Number.isFinite(r) && r > 0 && r < 1 ? r : 0.5;
-        })();
-        for (let i = 0; i <= lastIdx; i++) {
-          // Linear interpolation from regime-conditional start P(Up) toward calibrated P(Up) at final day
-          const t = (i + 1) / (lastIdx + 1);
-          trajectoryResult[i].pUp = Math.round(
-            (startPUp + t * (calibratedPUpFinal - startPUp)) * 1000,
-          ) / 1000;
-        }
-      }
-    }
+    // Keep path summaries together. The calibrated terminal distribution
+    // is reported separately and can incorporate anchors absent from the paths.
   }
 
   // --- Final bounds enforcement ---
@@ -4626,14 +4542,11 @@ export async function computeMarkovDistribution(params: {
 
   const diagnosticsPass = anchorBasedDiag || priceOnlyCryptoDiag || commodityModelOnlyDiag;
 
-  const rawPUpForBlend = interpolateSurvival(legacyRawDistribution, currentPrice);
-  const calPUpForBlend = interpolateSurvival(legacyDistribution, currentPrice);
-
   const usePr3fBlend = Boolean(
     pr3fCryptoShortHorizonDisagreementPrior &&
     assetProfile.type === 'crypto' &&
     horizon <= 14 &&
-    Math.abs(calPUpForBlend - rawPUpForBlend) > 0.05 &&
+    Math.abs(calPUp - rawPUp) > 0.05 &&
     diagnosticsPass
   );
 
@@ -4651,49 +4564,19 @@ export async function computeMarkovDistribution(params: {
     !usePr3fBlend
   );
 
-  let decisionDistribution = legacyDistribution;
-  let decisionScenarios = computeScenarioProbabilities(legacyDistribution, currentPrice);
-  let rawActionSignal: ActionSignal | null = null;
-
-  if (usePr3fBlend) {
-    decisionDistribution = legacyDistribution.map((d, i) => ({
-      price: d.price,
-      probability: (d.probability + legacyRawDistribution[i].probability) / 2,
-      lowerBound: d.lowerBound,
-      upperBound: d.upperBound,
-      source: 'blend',
-    }));
-    decisionScenarios = computeScenarioProbabilities(decisionDistribution, currentPrice);
-  } else if (useRawDecision) {
-    decisionDistribution = legacyRawDistribution;
-    decisionScenarios = computeScenarioProbabilities(legacyRawDistribution, currentPrice);
-  } else if (useRawDirectionHybrid) {
-    rawActionSignal = computeActionSignal(
-      legacyRawDistribution,
-      currentPrice,
-      undefined,
-      undefined,
-      horizon,
-      recentDailyVol,
-      computeScenarioProbabilities(legacyRawDistribution, currentPrice),
-      assetProfile.type,
-      FORECAST_DRIFT_SHRINK,
-    );
-  }
-
-  if (!rawActionSignal && assetProfile.type === 'crypto' && horizon <= 14) {
-    rawActionSignal = computeActionSignal(
-      legacyRawDistribution,
-      currentPrice,
-      undefined,
-      undefined,
-      horizon,
-      recentDailyVol,
-      computeScenarioProbabilities(legacyRawDistribution, currentPrice),
-      assetProfile.type,
-      FORECAST_DRIFT_SHRINK,
-    );
-  }
+  // A floor can move the calibrated grid. Blend each bound and probability
+  // at the same strike, retaining both grids' knots.
+  const decisionDistribution = usePr3fBlend
+    ? blendDecisionDistributions(distribution, rawDistribution)
+    : useRawDecision ? rawDistribution : distribution;
+  const decisionScenarios = decisionDistribution === distribution
+    ? scenarios : computeScenarioProbabilities(decisionDistribution, currentPrice);
+  const rawActionSignal = useRawDirectionHybrid
+    ? computeActionSignal(
+        rawDistribution, currentPrice, undefined, undefined, horizon, recentDailyVol,
+        computeScenarioProbabilities(rawDistribution, currentPrice), assetProfile.type, FORECAST_DRIFT_SHRINK,
+      )
+    : null;
 
   const actionSignal = computeActionSignal(
     decisionDistribution, currentPrice, undefined, undefined, horizon,
@@ -4874,7 +4757,7 @@ GLD, SLV, USO etc. are ETFs that replicate the underlying commodity price.
 
 **What it does:**
 - Combines Polymarket real-money anchors + historical regime transitions + sentiment
-- Returns P(price > X) for 20+ price levels with 90% Monte Carlo confidence intervals
+- Returns P(price > X) for 20+ price levels with Monte Carlo sensitivity bands. These bands do not establish confidence interval coverage.
 - Flags structural breaks (regime change mid-window), sparse states, and cross-platform divergence
 - Automatically applies YES-bias correction (×${YES_BIAS_MULTIPLIER}) to raw Polymarket probabilities
 - Accepts only **terminal threshold** anchors (e.g. "be above $60,000 on April 2", "settle below $4,200")
@@ -5020,10 +4903,9 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
       && historicalPrices.length > btcShortHorizonLivePolicy.rerunWindowDays
     ) {
       const rerunHistoricalPrices = historicalPrices.slice(-btcShortHorizonLivePolicy.rerunWindowDays);
-      const rerunCurrentPrice = rerunHistoricalPrices[rerunHistoricalPrices.length - 1] ?? price;
       const rerunResult = await computeMarkovDistribution({
         ...baseComputeParams,
-        currentPrice: rerunCurrentPrice,
+        currentPrice: price,
         historicalPrices: rerunHistoricalPrices,
       });
       rerunResult.metadata.btcShortHorizonLivePolicy = btcShortHorizonLivePolicy;
@@ -5241,10 +5123,10 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
     // --- Section 3b: Methodology note ---
     const anchorCount = m.polymarketAnchors;
     const baseMethodNote = anchorCount > 0
-      ? `ℹ️  Method: 3-state Markov regime model (${m.historicalDays}d history) blended with ${anchorCount} Polymarket anchor(s). Probabilities from calibrated survival function with Monte Carlo confidence intervals.`
+      ? `ℹ️  Method: 3-state Markov regime model (${m.historicalDays}d history) blended with ${anchorCount} Polymarket anchor(s). Probabilities from calibrated survival function with Monte Carlo sensitivity bands.`
       : commodityModelOnly
         ? `ℹ️  Method: 3-state Markov regime model (${m.historicalDays}d history), model-only commodity emission. No prediction market anchors — distribution is 100% Markov-model driven.`
-        : `ℹ️  Method: 3-state Markov regime model (${m.historicalDays}d history). Probabilities from calibrated survival function with Monte Carlo confidence intervals. No prediction market anchors available.`;
+        : `ℹ️  Method: 3-state Markov regime model (${m.historicalDays}d history). Probabilities from calibrated survival function with Monte Carlo sensitivity bands. No prediction market anchors available.`;
     const btcLivePolicyNote = m.btcShortHorizonLivePolicy
       ? m.btcShortHorizonRerunTriggered && m.btcShortHorizonLivePolicy.rerunWindowDays
         ? ` BTC short-horizon live policy scanned ${m.btcShortHorizonLivePolicy.historyDays}d, detected a break at divergence ${m.originalStructuralBreakDivergence?.toFixed(3) ?? 'n/a'} vs threshold ${m.btcShortHorizonLivePolicy.breakDivergenceThreshold.toFixed(2)}, then reran on the last ${m.btcShortHorizonLivePolicy.rerunWindowDays}d for a more reactive ${result.horizon}d forecast.`
@@ -5287,16 +5169,14 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
     if (m.anchorDivergenceWarnings.length > 0)
       warnings.push(`⚠️ Cross-platform divergence: ${m.anchorDivergenceWarnings.map(w => `$${w.price} (${w.divergencePp.toFixed(1)}pp)`).join(', ')}`);
     if (m.outOfSampleR2 !== null)
-      warnings.push(`R²_OS: ${m.outOfSampleR2.toFixed(3)} (>0 = Markov adds value over mean)`);
+      warnings.push(`Markov-only R²_OS (${m.validationMetric}): ${m.outOfSampleR2.toFixed(3)} vs. training mean`);
     if (m.goodnessOfFit && !m.goodnessOfFit.passes)
-      warnings.push(`⚠️ Markov fit test failed (χ²=${m.goodnessOfFit.chiSquared.toFixed(1)}, p=${m.goodnessOfFit.pValue.toFixed(3)}) — transitions may not follow Markov property`);
-    if (m.goodnessOfFit?.passes)
-      warnings.push(`✓ Markov fit test passed (p=${m.goodnessOfFit.pValue.toFixed(3)})`);
+      warnings.push(`⚠️ Second-order regime dependence detected (bootstrap p=${m.goodnessOfFit.pValue.toFixed(3)}).`);
 
     // --- Section 5: Full distribution table ---
     const table = [
       '',
-      'Price         P(>price)    90% CI                 Source',
+      'Price         P(>price)    Sensitivity band                 Source',
       '─'.repeat(60),
       ...result.decisionDistribution.map(d =>
         `$${d.price.toFixed(2).padStart(9)}   ${(d.probability * 100).toFixed(1).padStart(5)}%   `
@@ -5451,6 +5331,7 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
           markovWeight: anchorBypassApplied ? 1 - anchorWeight : m.mixingTimeWeight,
           anchorWeight,
           outOfSampleR2: m.outOfSampleR2,
+          validationMetric: m.validationMetric,
           structuralBreakDetected: m.structuralBreakDetected,
           structuralBreakDivergence: m.structuralBreakDivergence,
           ciWidened: m.ciWidened,

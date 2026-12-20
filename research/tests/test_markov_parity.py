@@ -117,8 +117,8 @@ def test_estimate_transition_matrix_self_persistence():
     assert m[bull_idx][bull_idx] > 0.8
 
 
-def test_estimate_forecast_transition_matrix_is_dirichlet_posterior_on_default():
-    # Mirrors transition.ts estimateForecastTransitionMatrix: undecayed counts plus K x default row.
+def test_estimate_forecast_transition_matrix_is_symmetric_dirichlet_posterior():
+    # Mirrors transition.ts estimateForecastTransitionMatrix: undecayed counts plus K/3 per cell.
     from research.models.markov.transition import (
         FORECAST_TRANSITION_PRIOR_STRENGTH,
         _default_matrix,
@@ -130,7 +130,7 @@ def test_estimate_forecast_transition_matrix_is_dirichlet_posterior_on_default()
     for a, b in zip(states, states[1:]):
         counts[STATE_INDEX[a]][STATE_INDEX[b]] += 1
     k = FORECAST_TRANSITION_PRIOR_STRENGTH
-    expected = (counts + k * _default_matrix()) / (counts.sum(axis=1, keepdims=True) + k)
+    expected = (counts + k / NUM_STATES) / (counts.sum(axis=1, keepdims=True) + k)
     np.testing.assert_allclose(estimate_forecast_transition_matrix(states), expected, atol=1e-12)
     np.testing.assert_allclose(estimate_forecast_transition_matrix(states[:20]), _default_matrix())
 
@@ -731,7 +731,7 @@ class TestComputeR2OS:
 
 
 class TestComputeValidationR2OS:
-    def test_daily_return_path_returns_excess_r2(self):
+    def test_daily_return_path_returns_relative_r2(self):
         from research.models.markov import (
             compute_validation_r2_os, classify_regime_series,
         )
@@ -739,7 +739,7 @@ class TestComputeValidationR2OS:
         rng = np.random.RandomState(42)
         returns = rng.randn(80) * 0.02
         states = classify_regime_series(returns)
-        result = compute_validation_r2_os("equity", 7, states, returns)
+        result = compute_validation_r2_os("equity", 1, states, returns)
         assert result["validation_metric"] == "daily_return"
         assert result["r2os"] is not None
         assert isinstance(result["r2os"], float)
@@ -752,7 +752,7 @@ class TestComputeValidationR2OS:
         rng = np.random.RandomState(42)
         short_returns = rng.randn(20) * 0.02
         states = classify_regime_series(short_returns)
-        result = compute_validation_r2_os("equity", 7, states, short_returns)
+        result = compute_validation_r2_os("equity", 1, states, short_returns)
         assert result["r2os"] is None
 
     def test_horizon_validator_classifies_each_training_slice_without_later_days(self):
@@ -784,7 +784,7 @@ class TestComputeValidationR2OS:
             return estimate_forecast_transition_matrix(states)
 
         compute_validation_r2_os(
-            "equity", 7, classify_regime_series(returns), np.log1p(returns), estimate_train_matrix=spy,
+            "equity", 1, classify_regime_series(returns), np.log1p(returns), estimate_train_matrix=spy,
         )
         assert fitted == [130]
 
@@ -803,7 +803,7 @@ class TestComputeValidationR2OS:
             return estimate_forecast_transition_matrix(states)
 
         compute_validation_r2_os(
-            "equity", 7, classify_regime_series(simple), np.log1p(simple), estimate_train_matrix=spy,
+            "equity", 1, classify_regime_series(simple), np.log1p(simple), estimate_train_matrix=spy,
         )
         assert fitted == [classify_regime_series(np.expm1(np.log1p(simple[:130])))]
 

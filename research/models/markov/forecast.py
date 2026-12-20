@@ -98,6 +98,30 @@ def compute_path_integrated_drift(
     return float(total)
 
 
+def _path_moments(
+    horizon: int, P: np.ndarray, start: np.ndarray, means: np.ndarray,
+    stds: np.ndarray, scales: list[float] | None = None,
+) -> tuple[float, float, float]:
+    """Drift and variance of cumulative emissions, plus the squared scale sum."""
+    p = start
+    first = np.zeros(NUM_STATES)
+    second = np.zeros(NUM_STATES)
+    drift = variance_scale = 0.0
+    for d in range(horizon):
+        p = p @ P
+        mean = float(p @ means)
+        drift += mean
+        scale = scales[d] if scales is not None and d < len(scales) else 1.0
+        if not math.isfinite(scale) or scale <= 0:
+            scale = 1.0
+        variance_scale += scale**2
+        delta = (means - mean) * scale
+        first = first @ P
+        second = second @ P + 2 * first * delta + p * (delta**2 + (stds * scale)**2)
+        first += p * delta
+    return drift, max(0.0, float(second.sum())), variance_scale
+
+
 def _compute_horizon_drift_vol(
     horizon: int,
     P: np.ndarray,
@@ -106,25 +130,9 @@ def _compute_horizon_drift_vol(
     start_mixture: dict[RegimeState, float] | None = None,
 ) -> dict[str, float]:
     """Compute horizon-ahead drift and volatility from regime-weighted stats."""
-    state_weights = _compute_terminal_state_weights(horizon, P, initial_state, start_mixture)
-
-    mu_obs = sum(
-        state_weights[i] * regime_stats[state]["meanReturn"]
-        for i, state in enumerate(REGIME_STATES)
+    start = _compute_terminal_state_weights(0, P, initial_state, start_mixture)
+    mu_n, variance, _ = _path_moments(
+        horizon, P, start, np.array([regime_stats[s]["meanReturn"] for s in REGIME_STATES]),
+        np.array([regime_stats[s]["stdReturn"] for s in REGIME_STATES]),
     )
-
-    var_of_means = sum(
-        state_weights[i] * (regime_stats[state]["meanReturn"] - mu_obs) ** 2
-        for i, state in enumerate(REGIME_STATES)
-    )
-
-    mixture_var = sum(
-        state_weights[i] * regime_stats[state]["stdReturn"] ** 2
-        for i, state in enumerate(REGIME_STATES)
-    ) + var_of_means
-
-    sigma_obs = math.sqrt(mixture_var)
-    sigma_n = sigma_obs * math.sqrt(horizon)
-    mu_n = compute_path_integrated_drift(horizon, P, regime_stats, initial_state, start_mixture)
-
-    return {"mu_n": mu_n, "sigma_n": sigma_n * FORECAST_VOL_SCALE}
+    return {"mu_n": mu_n, "sigma_n": math.sqrt(variance) * FORECAST_VOL_SCALE}

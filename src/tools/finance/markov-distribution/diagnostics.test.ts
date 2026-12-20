@@ -192,9 +192,7 @@ describe('Tier 1b — detectStructuralBreak', () => {
     }
   });
 
-  it('uses the forecast estimate (Dirichlet prior on the default matrix) when no break is detected', async () => {
-    // The bare decayed estimate measured worse Brier than the default matrix; the prior keeps the default's
-    // cancelling mix until a row has enough transitions, and the R²_OS gate validates the same estimator.
+  it('uses the symmetric forecast prior when no break is detected', async () => {
     const rng = seedRng(305);
     const prices = [100];
     for (let t = 0; t < 300; t++) prices.push(prices[t] * (1 + 0.01 * (rng() + rng() + rng() - 1.5)));
@@ -212,7 +210,7 @@ describe('Tier 1b — detectStructuralBreak', () => {
     expect(result.metadata.secondEigenvalue).not.toBeCloseTo(0.4, 6);
   });
 
-  it('keeps the default matrix for crypto without a break (the estimate failed the HOLD limit there)', async () => {
+  it('fits observed crypto transitions when history is sufficient and there is no break', async () => {
     const rng = seedRng(305);
     const prices = [100];
     for (let t = 0; t < 300; t++) prices.push(prices[t] * (1 + 0.01 * (rng() + rng() + rng() - 1.5)));
@@ -221,7 +219,10 @@ describe('Tier 1b — detectStructuralBreak', () => {
       historicalPrices: prices, polymarketMarkets: [],
     });
     expect(result.metadata.structuralBreakDetected).toBe(false);
-    expect(result.metadata.secondEigenvalue).toBeCloseTo(0.4, 6);
+    const returns = prices.slice(1).map((price, i) => price / prices[i] - 1);
+    const { returnThreshold } = computeAdaptiveThresholds(returns);
+    const states = returns.map(r => classifyRegimeState(r, Math.abs(r), returnThreshold));
+    expect(result.metadata.secondEigenvalue).toBeCloseTo(secondLargestEigenvalue(estimateForecastTransitionMatrix(states)), 12);
   });
 
   it('metadata.structuralBreakDetected reflects detection', async () => {
@@ -342,4 +343,17 @@ describe('transitionGoodnessOfFit', () => {
       expect(typeof result.metadata.goodnessOfFit!.passes).toBe('boolean');
     }
   });
+});
+
+it('controls false warnings on first-order sequences and detects dependence on the previous two states', () => {
+  const rand = seedRng(2468);
+  let rejected = 0;
+  for (let trial = 0; trial < 120; trial++) {
+    const seq = Array.from({ length: 251 }, () => REGIME_STATES[Math.floor(rand() * 3)]);
+    if (!transitionGoodnessOfFit(seq)!.passes) rejected++;
+  }
+  expect(rejected).toBeGreaterThan(0);
+  expect(rejected).toBeLessThan(15);
+  const twoStep = Array.from({ length: 252 }, (_, i): RegimeState => i % 4 < 2 ? 'bull' : 'bear');
+  expect(transitionGoodnessOfFit(twoStep)!.passes).toBe(false);
 });

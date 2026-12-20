@@ -3,11 +3,10 @@
 This module owns the single-window forecasting stage used by the
 walk-forward harness.  It treats recent price returns as observations of a
 finite-state Markov process, classifies each return into a bull/bear/sideways
-regime, estimates an exponentially weighted transition matrix, and propagates
-that transition structure through the Monte Carlo trajectory engine.  The
-returned ``p_up``, expected return, and confidence interval therefore come from
-the same terminal trajectory distribution rather than from separate probability
-and interval estimators.
+regime, estimates a regularized transition matrix, and simulates state paths.
+Empirical mode estimates horizon gains and log returns from the origin
+posterior. Trajectory mode uses the terminal sample for both quantities.
+Price intervals always come from the simulated paths.
 
 The Markov-probability literature review under ``references/markov-probability``
 motivates three design cautions reflected here: transition matrices are
@@ -25,12 +24,10 @@ from typing import TypedDict
 
 import numpy as np
 
+from research.models.markov.regime import compute_start_state_mixture
 from research.models.markov import (
-    NUM_STATES,
-    STATE_INDEX,
     _default_matrix,
     classify_regime_series,
-    compute_markov_forecast,
     compute_regime_expected_returns,
     compute_regime_up_rates,
     detect_structural_break,
@@ -55,46 +52,6 @@ HMM_OPTIONAL_ERROR_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Multi-horizon ensemble: compute p_up at each horizon and blend.
-# Short horizons capture momentum; long horizons capture regime persistence.
-HORIZON_ENSEMBLE = [1, 3, 7, 14, 30]
-HORIZON_WEIGHTS = [0.10, 0.15, 0.30, 0.25, 0.20]
-
-# Adaptive weight profiles for CUSUM-adaptive horizon blending.
-# When regime is stable, bias toward long horizons (persistence).
-# When regime is changing, bias toward short horizons (responsiveness).
-STABLE_WEIGHTS = [0.05, 0.10, 0.25, 0.30, 0.30]
-UNSTABLE_WEIGHTS = [0.25, 0.30, 0.25, 0.15, 0.05]
-
-
-def _compute_adaptive_weights(
-    regimes: list[str],
-    lookback: int = 20,
-) -> list[float]:
-    """Compute adaptive horizon weights based on regime stability.
-
-    Measures how often the regime changed in the recent past. Stable
-    regimes get more long-horizon weight (persistence); unstable regimes
-    get more short-horizon weight (responsiveness to potential change).
-    """
-    n = min(lookback, len(regimes) - 1)
-    if n < 2:
-        return list(HORIZON_WEIGHTS)
-
-    same_count = sum(
-        1 for i in range(len(regimes) - 1, len(regimes) - 1 - n, -1)
-        if regimes[i] == regimes[i - 1]
-    )
-    stability = max(0.0, min(1.0, same_count / n))
-
-    blended = [
-        stability * s + (1.0 - stability) * u
-        for s, u in zip(STABLE_WEIGHTS, UNSTABLE_WEIGHTS)
-    ]
-    total = sum(blended)
-    return [w / total for w in blended]
-
-
 def _compute_gmm_start_mixture(
     log_returns: np.ndarray,
 ) -> dict[str, float] | None:
@@ -105,34 +62,31 @@ def _compute_gmm_start_mixture(
     of short-term to long-term volatility. Using multiple features instead
     of a single return threshold captures more of the market's state.
 
-    Returns None if there is insufficient data (< 20 obs) or if the GMM
+    Returns None if there is insufficient data (< 10 complete rolling windows) or if the GMM
     does not converge.
     """
     from sklearn.mixture import GaussianMixture
 
-    n = len(log_returns)
-    if n < 20:
+    if len(log_returns) < 29:
         return None
-
-    ret = log_returns[-1]
-    vol_5d = float(np.std(log_returns[-5:])) if n >= 5 else float(np.std(log_returns))
-    vol_20d = float(np.std(log_returns[-20:]))
-    momentum_5d = float(np.sum(log_returns[-5:])) if n >= 5 else ret * 5
-
-    vol_floor = max(vol_20d, 1e-8)
+    windows = np.lib.stride_tricks.sliding_window_view(log_returns, 20)
+    vol = np.maximum(windows.std(axis=1), 1e-8)
+    recent = windows[:, -5:]
     features = np.column_stack([
-        log_returns / vol_floor,
-        np.concatenate([np.full(n - 5, np.nan), np.full(5, momentum_5d / (vol_floor * np.sqrt(5)))]),
-        np.concatenate([np.full(n - 5, np.nan), np.full(5, vol_5d / vol_floor if vol_floor > 1e-10 else 1.0)]),
+        windows[:, -1] / vol,
+        recent.sum(axis=1) / (vol * np.sqrt(5)),
+        recent.std(axis=1) / vol,
     ])
     valid = np.all(np.isfinite(features), axis=1)
-    if valid.sum() < 10:
+    if not valid[-1] or valid.sum() < 10 or np.unique(features[valid], axis=0).shape[0] < 3:
         return None
 
     try:
         gmm = GaussianMixture(n_components=3, covariance_type="full",
                               max_iter=50, n_init=3, random_state=0)
         gmm.fit(features[valid])
+        if not gmm.converged_:
+            return None
     except (ValueError, FloatingPointError):
         return None
 
@@ -166,6 +120,7 @@ class WindowForecast(TypedDict):
     predicted_return: float
     median_price: float
     sigma_n: float
+    terminal_prices: tuple[float, ...]
     ci_lower: float
     ci_upper: float
     garch_vol_applied: bool
@@ -257,6 +212,7 @@ def compute_window_forecast(
     use_meta_regime: bool = False,
     use_conditional_transitions: bool = False,
     use_path_integrated_drift: bool = False,
+    use_start_mixture: bool = False,
 ) -> WindowForecast:
     """Compute one horizon forecast from a rolling price window.
 
@@ -295,6 +251,8 @@ def compute_window_forecast(
     entropy_tracker : EntropyZScoreTracker or None
         Optional rolling entropy tracker from walk-forward orchestrator.
         When provided, enables CI modulation via entropy z-score.
+    use_start_mixture : bool
+        Initialize the live BTC trajectory from the recent five-state posterior.
     entropy_kappa : float
         Sensitivity of CI width to the entropy z-score (default 0.15).
 
@@ -332,9 +290,7 @@ def compute_window_forecast(
         decay_rate=decay_rate,
     )
 
-    # Transition matrix, as in TS: without a break, the conditional matrices when they apply, else (non-crypto)
-    # the decay-free estimate under a Dirichlet prior centred on the default matrix; with a break, or for
-    # crypto, the default.
+    # Fit conditional or symmetrically regularized transitions unless a break requires fallback.
     estimated_P = estimate_transition_matrix(regimes, decay_rate=decay_rate)
     if not break_result["detected"] and use_meta_regime and use_conditional_transitions:
         meta_fit = MetaRegimeDetector().fit(active_returns)
@@ -348,38 +304,16 @@ def compute_window_forecast(
             P = conditional_matrices[current_environment]
         else:
             P = estimated_P.copy()
-    elif not break_result["detected"] and asset_profile != "crypto":
+    elif not break_result["detected"]:
         P = estimate_forecast_transition_matrix(regimes)
     else:
         P = _default_matrix()
-
-    # Apply semi-Markov dwell-time adjustment: the longer the market has
-    # been in the current regime, the more persistent it becomes. This
-    # captures the empirical pattern that bull markets lasting months are
-    # more likely to continue than a single random up day.
-    dwell_time = 1
-    for i in range(len(regimes) - 1, 0, -1):
-        if regimes[i] == regimes[i - 1]:
-            dwell_time += 1
-        else:
-            break
-    if dwell_time > 1:
-        dampen = math.exp(-0.05 * dwell_time)
-        idx = STATE_INDEX[current_regime]
-        for j in range(NUM_STATES):
-            if j != idx:
-                P[idx, j] *= dampen
-        row_sum = float(np.sum(P[idx]))
-        if row_sum > 0:
-            P[idx] /= row_sum
-
-    # Compute Markov forecast once
-    # forecast = compute_markov_forecast(P, current_regime, horizon)
 
     # Use robust estimate_regime_stats with log returns
     raw_stats = estimate_regime_stats(log_returns, regimes, min_obs_per_state=1)
     regime_stats = _adapt_sparse_regime_stats(raw_stats, log_returns)
 
+    profile = ASSET_PROFILES.get(asset_profile, ASSET_PROFILES["crypto"])
     hmm_override: dict[str, float] | None = None
     hmm_status = "disabled"
 
@@ -420,7 +354,6 @@ def compute_window_forecast(
                         raise
                     hmm_status = f"error:{type(exc).__name__}"
                 else:
-                    profile = ASSET_PROFILES.get(asset_profile, ASSET_PROFILES["crypto"])
                     hmm_weight = float(np.clip(profile.hmm_weight_multiplier * 0.5, 0.0, 1.0))
                     if _usable_hmm_overlay_components(
                         hmm_pred.path_expected_return,
@@ -483,14 +416,18 @@ def compute_window_forecast(
         entropy_scale=entropy_scale,
     )
 
+    start = compute_start_state_mixture(regimes) if use_start_mixture else None
     traj = compute_trajectory(
         window_prices[-1],
         horizon,
         P,
         regime_stats,
         current_regime,
+        start_mixture=start,
         hmm_override=hmm_override,
-        n_samples=500,
+        n_samples=1000,
+        nu=profile.student_t_nu,
+        empirical_daily_vol=float(np.sqrt(np.mean(active_returns[-20:]**2))) if len(active_returns) >= 20 else None,
         garch_scales=garch_scales,
         uncertainty_ci_scale=uncertainty_ci_scale,
         random_state=random_state,
@@ -503,64 +440,20 @@ def compute_window_forecast(
     # Use trajectory's p_up directly for probability coherence
     p_up = horizon_point.p_up
 
-    # When empirical up-rates are requested, compute p_up as an ensemble
-    # across multiple horizons, optionally using a GMM soft-start-mixture
-    # to smooth the regime forecast at the origin.
-    if use_empirical_up_rates and len(regimes) >= max(HORIZON_ENSEMBLE):
-        gmm_mixture = _compute_gmm_start_mixture(log_returns)
-        adaptive_weights = _compute_adaptive_weights(regimes)
-        p_up_ensemble = 0.0
-        for h, w in zip(HORIZON_ENSEMBLE, adaptive_weights):
-            regime_up_rates = compute_regime_up_rates(
-                regimes, log_returns, h, decay_rate=decay_rate,
-            )
-            forecast = compute_markov_forecast(
-                P, current_regime, h, start_mixture=gmm_mixture,
-            )
-            p_up_h = sum(
-                forecast[state] * regime_up_rates[state]
-                for state in ["bull", "bear", "sideways"]
-            )
-            p_up_ensemble += w * p_up_h
-        p_up = float(p_up_ensemble)
-    elif use_empirical_up_rates:
-        # Fallback: not enough data for ensemble, use original horizon
-        gmm_mixture = _compute_gmm_start_mixture(log_returns)
-        regime_up_rates = compute_regime_up_rates(
-            regimes, log_returns, horizon, decay_rate=decay_rate,
-        )
-        forecast = compute_markov_forecast(
-            P, current_regime, horizon, start_mixture=gmm_mixture,
-        )
-        empirical_p_up = sum(
-            forecast[state] * regime_up_rates[state]
-            for state in ["bull", "bear", "sideways"]
-        )
-        p_up = float(empirical_p_up)
-
-    # When empirical up-rates are active, replace the trajectory-based
-    # predicted_return with the empirical expected cumulative return per
-    # regime, blended via the same Markov forecast weights. This makes
-    # predicted_return consistent with p_up instead of relying on noisy
-    # per-regime mean estimates from the trajectory simulation.
-    if use_empirical_up_rates and len(regimes) >= horizon:
-        regime_expected = compute_regime_expected_returns(
-            regimes, log_returns, horizon, decay_rate=decay_rate,
-        )
-        forecast = compute_markov_forecast(
-            P, current_regime, horizon, start_mixture=gmm_mixture,
-        )
-        empirical_log_return = sum(
-            forecast[state] * regime_expected[state]
-            for state in ["bull", "bear", "sideways"]
-        )
-        predicted_return = float(math.expm1(empirical_log_return))
+    # Both empirical statistics condition on the origin and already span h days.
+    if use_empirical_up_rates and len(regimes) > horizon:
+        origin = start or _compute_gmm_start_mixture(log_returns) or {current_regime: 1.0}
+        rates = compute_regime_up_rates(regimes, log_returns, horizon, decay_rate=decay_rate)
+        expected = compute_regime_expected_returns(regimes, log_returns, horizon, decay_rate=decay_rate)
+        p_up = sum(weight * rates[state] for state, weight in origin.items())
+        predicted_return = math.expm1(sum(weight * expected[state] for state, weight in origin.items()))
 
     return {
         "p_up": float(p_up),
         "predicted_return": float(predicted_return),
-        "median_price": float(horizon_point.expected_price),
+        "median_price": float(getattr(horizon_point, "median_price", None) or horizon_point.expected_price),
         "sigma_n": float(horizon_point.sigma_n),
+        "terminal_prices": getattr(horizon_point, "terminal_prices", ()),
         "ci_lower": float(horizon_point.lower_bound),
         "ci_upper": float(horizon_point.upper_bound),
         "garch_vol_applied": bool(garch_vol_applied),

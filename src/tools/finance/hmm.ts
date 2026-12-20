@@ -331,14 +331,23 @@ export function forward(obs: number[], params: HMMParams): {
   scales: number[];
   logLikelihood: number;
 } {
+  const alpha = obs.map(() => Array<number>(params.nStates));
+  const scales = Array<number>(obs.length);
+  const logLikelihood = forwardPass(emissionTable(obs, params), params, alpha, scales);
+  return { alpha, scales, logLikelihood };
+}
+
+function emissionTable(obs: number[], params: HMMParams): number[][] {
+  return obs.map(x => params.means.map((_, i) => emissionPdf(params, i, x)));
+}
+
+function forwardPass(emissions: number[][], params: HMMParams, alpha: number[][], scales: number[]): number {
   const { nStates, pi, A } = params;
-  const T = obs.length;
-  const alpha: number[][] = Array.from({ length: T }, () => Array(nStates).fill(0));
-  const scales: number[] = Array(T).fill(0);
+  const T = emissions.length;
 
   // t = 0
   for (let i = 0; i < nStates; i++) {
-    alpha[0][i] = pi[i] * emissionPdf(params, i, obs[0]);
+    alpha[0][i] = pi[i] * emissions[0][i];
   }
   scales[0] = alpha[0].reduce((s, v) => s + v, 0);
   if (scales[0] < 1e-300) scales[0] = 1e-300;
@@ -351,15 +360,14 @@ export function forward(obs: number[], params: HMMParams): {
       for (let i = 0; i < nStates; i++) {
         sum += alpha[t - 1][i] * A[i][j];
       }
-      alpha[t][j] = sum * emissionPdf(params, j, obs[t]);
+      alpha[t][j] = sum * emissions[t][j];
     }
     scales[t] = alpha[t].reduce((s, v) => s + v, 0);
     if (scales[t] < 1e-300) scales[t] = 1e-300;
     for (let j = 0; j < nStates; j++) alpha[t][j] /= scales[t];
   }
 
-  const logLikelihood = scales.reduce((s, c) => s + Math.log(c), 0);
-  return { alpha, scales, logLikelihood };
+  return scales.reduce((s, c) => s + Math.log(c), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -367,9 +375,14 @@ export function forward(obs: number[], params: HMMParams): {
 // ---------------------------------------------------------------------------
 
 export function backward(obs: number[], params: HMMParams, scales: number[]): number[][] {
+  const beta = obs.map(() => Array<number>(params.nStates));
+  backwardPass(emissionTable(obs, params), params, scales, beta);
+  return beta;
+}
+
+function backwardPass(emissions: number[][], params: HMMParams, scales: number[], beta: number[][]): void {
   const { nStates, A } = params;
-  const T = obs.length;
-  const beta: number[][] = Array.from({ length: T }, () => Array(nStates).fill(0));
+  const T = emissions.length;
 
   // t = T-1
   for (let i = 0; i < nStates; i++) beta[T - 1][i] = 1;
@@ -379,13 +392,11 @@ export function backward(obs: number[], params: HMMParams, scales: number[]): nu
     for (let i = 0; i < nStates; i++) {
       let sum = 0;
       for (let j = 0; j < nStates; j++) {
-        sum += A[i][j] * emissionPdf(params, j, obs[t + 1]) * beta[t + 1][j];
+        sum += A[i][j] * emissions[t + 1][j] * beta[t + 1][j];
       }
       beta[t][i] = sum / scales[t + 1];
     }
   }
-
-  return beta;
 }
 
 // ---------------------------------------------------------------------------
@@ -413,12 +424,19 @@ export function baumWelch(
   let iterations = 0;
   let converged = false;
 
+  // Reuse the workspace across EM iterations. The same emission densities
+  // are used by both passes and by the expected transition counts.
+  const table = () => observations.map(() => Array<number>(nStates).fill(0));
+  const alpha = table(), beta = table(), gamma = table(), emissions = table();
+  const scales = Array<number>(T).fill(0);
+  const xi = Array.from({ length: nStates }, () => Array<number>(nStates).fill(0));
+  let logLikelihood = -Infinity;
   for (let iter = 0; iter < maxIterations; iter++) {
     iterations = iter + 1;
-
-    // E-step: forward-backward
-    const { alpha, scales, logLikelihood } = forward(observations, params);
-    const beta = backward(observations, params, scales);
+    for (let t = 0; t < T; t++) {
+      for (let i = 0; i < nStates; i++) emissions[t][i] = emissionPdf(params, i, observations[t]);
+    }
+    logLikelihood = forwardPass(emissions, params, alpha, scales);
 
     // Convergence check
     if (Math.abs(logLikelihood - prevLL) < tolerance) {
@@ -428,7 +446,7 @@ export function baumWelch(
     prevLL = logLikelihood;
 
     // Compute gamma[t][i] = P(state_t = i | obs)
-    const gamma: number[][] = Array.from({ length: T }, () => Array(nStates).fill(0));
+    backwardPass(emissions, params, scales, beta);
     for (let t = 0; t < T; t++) {
       let sum = 0;
       for (let i = 0; i < nStates; i++) {
@@ -439,33 +457,30 @@ export function baumWelch(
       for (let i = 0; i < nStates; i++) gamma[t][i] /= sum;
     }
 
-    // Compute xi[t][i][j] = P(state_t = i, state_t+1 = j | obs)
-    const xi: number[][][] = Array.from({ length: T - 1 }, () =>
-      Array.from({ length: nStates }, () => Array(nStates).fill(0)),
-    );
+    // Accumulate normalized transition counts without storing a T × K × K tensor.
+    const newA = Array.from({ length: nStates }, () => Array<number>(nStates).fill(0));
     for (let t = 0; t < T - 1; t++) {
       let sum = 0;
       for (let i = 0; i < nStates; i++) {
         for (let j = 0; j < nStates; j++) {
-          xi[t][i][j] =
+          xi[i][j] =
             alpha[t][i] *
             params.A[i][j] *
-            emissionPdf(params, j, observations[t + 1]) *
+            emissions[t + 1][j] *
             beta[t + 1][j];
-          sum += xi[t][i][j];
+          sum += xi[i][j];
         }
       }
       if (sum < 1e-300) sum = 1e-300;
       for (let i = 0; i < nStates; i++) {
         for (let j = 0; j < nStates; j++) {
-          xi[t][i][j] /= sum;
+          newA[i][j] += xi[i][j] / sum;
         }
       }
     }
 
     // M-step: update parameters
     const newPi = gamma[0].slice();
-    const newA: number[][] = Array.from({ length: nStates }, () => Array(nStates).fill(0));
     const newMeans: number[] = Array(nStates).fill(0);
     const newStds: number[] = Array(nStates).fill(0);
 
@@ -476,9 +491,7 @@ export function baumWelch(
       if (gammaSum < 1e-300) gammaSum = 1e-300;
 
       for (let j = 0; j < nStates; j++) {
-        let xiSum = 0;
-        for (let t = 0; t < T - 1; t++) xiSum += xi[t][i][j];
-        newA[i][j] = xiSum / gammaSum;
+        newA[i][j] /= gammaSum;
       }
 
       // Emission parameters
@@ -517,7 +530,8 @@ export function baumWelch(
     };
   }
 
-  return { params, logLikelihood: prevLL, iterations, converged };
+  if (!converged) logLikelihood = forward(observations, params).logLikelihood;
+  return { params, logLikelihood, iterations, converged };
 }
 
 export function selectNumStates(

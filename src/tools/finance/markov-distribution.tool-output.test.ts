@@ -1287,8 +1287,7 @@ describe('markov_distribution tool output envelope', () => {
         fetchPolymarketAnchorMarkets: async () => [],
       }));
       const { markovDistributionTool: freshTool } = await import(`./markov-distribution.js?t=${nextTestId('module')}`);
-      // A seeded random walk whose volatility jumps after day 70: the score lands at 0.179, under the old 0.18 floor,
-      // with R² -0.024, inside the -0.03 model-only bound.
+      // Low confidence alone must not block a forecast with adequate validation.
       let x = 45 * 2654435761 % 4294967296;
       const rnd = () => { x = (1664525 * x + 1013904223) % 4294967296; return x / 4294967296; };
       const vol = 0.02 + 0.04 * rnd();
@@ -1305,7 +1304,6 @@ describe('markov_distribution tool output envelope', () => {
       expect(diagnostics.predictionConfidence).toBeLessThan(0.18);
       expect(diagnostics.trustedAnchors).toBe(0);
       expect(diagnostics.outOfSampleR2).toBeGreaterThanOrEqual(-0.03);
-      expect(diagnostics.outOfSampleR2).toBeLessThan(-0.01);
       expect(JSON.parse(result).data.status).toBe('ok');
     });
 
@@ -1345,7 +1343,7 @@ describe('markov_distribution tool output envelope', () => {
       // Deterministic LCG noise (±4%/day) has no predictable structure, so out-of-sample
       // R^2 is poor without depending on deterministicRandom(). (A strict alternating
       // series is no longer a valid fixture: path-integrated drift predicts it well.)
-      let lcg = 2024;
+      let lcg = 2026;
       const noise = () => (lcg = (lcg * 1664525 + 1013904223) % 4294967296) / 4294967296;
       const prices = [65000];
       for (let i = 1; i < 80; i++) prices.push(Math.round(prices[i - 1] * (1 + (noise() - 0.5) * 0.08) * 100) / 100);
@@ -1359,7 +1357,7 @@ describe('markov_distribution tool output envelope', () => {
       });
 
       const parsed = JSON.parse(result);
-      // Should abstain because R^2 is poor with noisy prices
+      expect(parsed.data.canonical.diagnostics.outOfSampleR2).toBeLessThan(-0.03);
       expect(parsed.data.status === 'abstain' || parsed.data.canonical.diagnostics.canEmitCanonical === false).toBe(true);
     });
 
@@ -2112,10 +2110,11 @@ describe('markov_distribution tool output envelope', () => {
       ticker: 'SPY', horizon: 7, currentPrice: prices[150], historicalPrices: prices, polymarketMarkets: [],
     });
 
-    // The forecast fits all 150 regimes; the daily R²_OS validator fits the training slice before its last 20.
-    expect(result.metadata.validationMetric).toBe('daily_return');
+    // 12 non-overlapping 7-day blocks. The last fit stops at index 142.
+    expect(result.metadata.validationMetric).toBe('horizon_return');
     expect(fittedLengths).toContain(150);
-    expect(fittedLengths).toContain(130);
+    expect(fittedLengths).toContain(66);
+    expect(fittedLengths).toContain(143);
   });
 
   it('forecasts with the shrunk drift everywhere the drift is used', async () => {
@@ -2169,7 +2168,7 @@ describe('markov_distribution tool output envelope', () => {
     returns.forEach((r, i) => prices.push(prices[i] * (1 + r)));
 
     await computeMarkovDistribution({
-      ticker: 'SPY', horizon: 7, currentPrice: prices[150], historicalPrices: prices, polymarketMarkets: [],
+      ticker: 'SPY', horizon: 1, currentPrice: prices[150], historicalPrices: prices, polymarketMarkets: [],
     });
 
     const train = prices.slice(1, 131).map((p, i) => (p - prices[i]) / prices[i]);
@@ -3177,7 +3176,7 @@ describe('markov_distribution tool output envelope', () => {
       }));
       const { markovDistributionTool: freshTool } = await import(`./markov-distribution.js?t=${nextTestId('module')}`);
       const { formatCallTrackRecord, lookupCallTrackRecord } = await import('./markov-distribution/call-track-record.js');
-      // 60 GLD prices: emitted through the commodity model-only lane with a BUY at 7d.
+      // 60 GLD prices emitted through the commodity model-only lane.
       const prices: number[] = [];
       let p = 200;
       for (let i = 0; i < 60; i++) {
@@ -3190,9 +3189,10 @@ describe('markov_distribution tool output envelope', () => {
         polymarketMarkets: [], trajectory: false,
       }));
 
-      const record = lookupCallTrackRecord('commodity', 7, 'BUY');
       expect(parsed.data.status).toBe('ok');
-      expect(parsed.data.canonical.actionSignal.recommendation).toBe('BUY');
+      const call = parsed.data.canonical.actionSignal.recommendation;
+      expect(['BUY', 'SELL']).toContain(call);
+      const record = lookupCallTrackRecord('commodity', 7, call);
       expect(record).not.toBeNull();
       expect(parsed.data.canonical.diagnostics.callTrackRecord).toEqual(record);
       expect(String(parsed.data.report)).toContain(formatCallTrackRecord(record!));
@@ -3594,7 +3594,7 @@ describe('markov_distribution tool output envelope', () => {
       let p = 65000;
       prices.push(p);
       for (let i = 1; i < 252; i++) {
-        const shock = i < 200 ? (i % 2 === 0 ? 0.02 : -0.02) : 0.02;
+        const shock = i < 200 ? (i % 2 ? 0.02 : -0.02) : 0.01 * Math.sin(i * 0.36) + 0.004;
         p *= 1 + shock;
         prices.push(Math.round(p * 100) / 100);
       }
@@ -3669,7 +3669,7 @@ describe('markov_distribution tool output envelope', () => {
       let p = 65000;
       prices.push(p);
       for (let i = 1; i < 252; i++) {
-        const shock = i < 200 ? (i % 2 === 0 ? 0.02 : -0.02) : 0.02;
+        const shock = i < 200 ? (i % 2 ? 0.02 : -0.02) : 0.01 * Math.sin(i * 0.36) + 0.004;
         p *= 1 + shock;
         prices.push(Math.round(p * 100) / 100);
       }

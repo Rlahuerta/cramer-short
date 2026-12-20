@@ -231,9 +231,7 @@ export function computeEnsembleSignal(prices: number[]): EnsembleSignal {
  * outcomes following each regime — much more accurate than the lossy
  * regime → mean return → Student-t survival mapping.
  *
- * Returns a map from regime state to P(up|regime). When combined with the
- * n-step transition probabilities, this yields:
- *   P(up) = Σ P(regime_i at horizon) × P(up | regime_i)
+ * Weight these forward rates by the current state posterior.
  */
 export function computeRegimeUpRates(
   regimeSeq: RegimeState[],

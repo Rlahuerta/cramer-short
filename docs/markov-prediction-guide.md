@@ -92,12 +92,12 @@ day.
 
 Key details:
 
-- **Dirichlet prior** for smoothing — the smoothing constant scales inversely
-  with sample size (`α = max(0.01, 5/N)`). Small samples get more
-  regularization; large samples let the data dominate.
-- **Exponential decay** — recent transitions are weighted more heavily than
-  older ones (default decay rate 0.97). This lets the matrix adapt to changing
-  market conditions.
+- **Transition estimates** use all available pairs with equal weight and a
+  symmetric Dirichlet prior of 100 pseudo-transitions per row. Short histories
+  and detected breaks fall back to a matrix with 0.6 on the diagonal.
+  Environment-specific fits can override the standard estimator.
+- **Exponential decay** applies to break diagnostics and conditional estimates.
+  The default decay rate is 0.97.
 - **N-step projection** — to forecast `h` days ahead, the matrix is raised to
   the `h`-th power via repeated squaring. The resulting row gives regime
   probabilities at the horizon given the current regime.
@@ -136,28 +136,26 @@ its own label. The lookforward iterates `j = i+1` to `i+horizon` inclusive,
 and the training window is sized so the last valid start index is always
 included (`maxStart = n - horizon` with `<` not `<=`).
 
+### Validation
+
+The reported R² compares the price-only Markov drift with the training mean
+using `1 − SSE(model) / SSE(benchmark)`. Each training split fits its own
+thresholds and transition rule. When at least six non-overlapping horizon
+blocks fit, the comparison uses cumulative returns. Otherwise the reported
+metric is daily. A zero denominator or insufficient history yields no score.
+The second-order bootstrap diagnostic is informational. The full forecast,
+including overlays and price calibration, is assessed in walk-forward replay.
+
 ### Calibration
 
-Raw model probabilities tend to be overconfident. The calibration step applies
-**Bayesian shrinkage** to pull predictions toward a center value:
+Calibration shifts the drift to move P(up) toward a target while retaining
+the shape of the survival curve. The shrinkage coefficient κ ranges from
+0.15 to 0.55 and depends on the asset, available history and signal agreement.
 
-```
-calibrated_P = κ × center + (1 − κ) × raw_P
-```
-
-Where:
-
-- **κ (kappa)** is the shrinkage coefficient (0.15–0.55). Lower = trust the
-  model more. Adjusted down for ensemble consensus, more data, HMM
-  convergence, and trending regimes. Adjusted up for sideways regimes.
-- **center** is the calibration target — not a fixed 0.5, but a blend of:
-  - **Regime-conditional P(up)**: empirical frequency of positive returns
-    following each regime, weighted by the n-step transition probabilities.
-  - **Unconditional base rate**: simple fraction of recent up-days.
-  - Blending weights depend on asset type: ETFs use 80% regime-conditional
-    (their regime model is reliable), crypto uses only 40% (noisier).
-- **Asset-type scaling**: ETFs get κ × 0.85 (less shrinkage), crypto gets
-  κ × 1.3 (more shrinkage toward base rate).
+The target combines the observed up-day rate with the frequency of gains
+over the requested horizon, weighted by regime probabilities at the forecast
+origin. By default, the horizon-specific component gets 80% weight for ETFs,
+65% for equities, 60% for commodities and 40% for crypto.
 
 After shrinkage, a monotonicity pass ensures P(> X) is non-increasing in X,
 and a base-rate floor prevents the model from predicting "down" in strongly
@@ -230,31 +228,26 @@ level at the horizon).
 **Example:** If `P(> $580) = 0.73` for SPY at 14 days, the model estimates a
 73% chance SPY finishes above $580.
 
-### Confidence Intervals
+### Probability sensitivity and price intervals
 
-Each distribution point includes `lowerBound` and `upperBound` fields
-representing the **90% confidence interval** (5th and 95th percentiles from
-Monte Carlo simulation).
+Each strike's `lowerBound` and `upperBound` describe sensitivity to model
+perturbations. Their coverage as confidence intervals for probabilities is
+unverified. Calibrated decision probabilities and both bounds use the same
+transformations at the same price.
 
-- Wider CIs for volatile assets (TSLA, BTC) — reflecting genuine uncertainty.
-- Narrower CIs for stable assets (GLD, SPY).
-- CIs are widened by 50% when a structural break is detected in the training
-  window.
-
-**Walk-forward interval coverage (14 tickers, 5–30 days, 2021–2025):** close to
-nominal in every period, the 2022 decline included. The forecast volatility
-carries a 1.05 factor (`FORECAST_VOL_SCALE`); without it the 90% interval covered
-88.8%.
+The **central price intervals** below were evaluated on 98,564 walk-forward
+forecasts over 14 tickers and six horizons from 5 to 30 days. The forecast
+volatility multiplier was 1.05.
 
 | Period | 90% interval | 95% interval | 99% interval |
 |--------|--------------|--------------|--------------|
-| 2021 | 90.0% | 94.7% | 98.8% |
-| 2022 (decline) | 89.9% | 95.5% | 99.4% |
-| 2023 | 90.9% | 95.2% | 99.0% |
-| 2024–25 | 89.9% | 94.5% | 98.7% |
-| **All** | **90.1%** | **94.9%** | **98.9%** |
+| 2021 | 90.7% | 95.0% | 98.9% |
+| 2022 (decline) | 89.9% | 95.6% | 99.3% |
+| 2023 | 91.5% | 95.6% | 99.1% |
+| 2024–25 | 90.5% | 94.9% | 98.9% |
+| **All** | **90.6%** | **95.2%** | **99.0%** |
 
-By asset type the 90% interval covered 89.7% (gold, equities) to 91.2% (BTC-USD).
+By asset type the 90% interval covered 89.8% (equities) to 92.0% (BTC-USD).
 
 ### Action Signals
 
@@ -312,15 +305,15 @@ always calling "up" on the same days; P(up) against a coin flip (Brier 0.25).
 
 | Period | Up-moves | Model hit rate | Always "up" | Gap [95% CI] | Brier − 0.25 [95% CI] |
 |--------|----------|----------------|-------------|--------------|-----------------------|
-| 2021 | 63% | 61.5% | 63.4% | −1.9pp [−2.6, −1.3] | −0.0047 [−0.0102, +0.0021] |
-| 2022 (decline) | 43% | 39.6% | 41.7% | −2.0pp [−4.4, +0.1] | +0.0133 [+0.0113, +0.0159] |
-| 2023 | 63% | 58.1% | 62.7% | −4.6pp [−5.4, −3.9] | +0.0026 [−0.0018, +0.0070] |
-| 2024–25 | 64% | 61.4% | 64.4% | −2.9pp [−3.5, −2.4] | −0.0097 [−0.0127, −0.0063] |
-| **All** | 59% | **56.5%** | **59.5%** | **−3.0pp** [−3.6, −2.5] | −0.0013 [−0.0034, +0.0010] |
+| 2021 | 63% | 60.4% | 63.2% | −2.7pp [−3.5, −2.0] | −0.0065 [−0.0111, −0.0007] |
+| 2022 (decline) | 43% | 40.2% | 42.6% | −2.4pp [−4.8, −0.2] | +0.0143 [+0.0124, +0.0166] |
+| 2023 | 63% | 55.6% | 62.9% | −7.4pp [−8.4, −6.4] | +0.0022 [−0.0017, +0.0061] |
+| 2024–25 | 64% | 61.1% | 64.3% | −3.3pp [−4.0, −2.7] | −0.0108 [−0.0133, −0.0075] |
+| **All** | 59% | **55.6%** | **59.6%** | **−3.9pp** [−4.6, −3.4] | −0.0018 [−0.0037, +0.0002] |
 
 The model calls "up" most of the time, so its hit rate tracks the share of
 up-moves and stays below it in every period. Its probabilities beat a coin flip
-in the 2024–25 rise and lose to one in the 2022 decline.
+in 2021 and 2024–25 and lose to one in the 2022 decline.
 
 Reproduce with `src/tools/finance/backtest/long-history-skill.ts` (`run <ticker>`
 for each ticker, then `report`). Earlier versions of this guide reported 63%
@@ -331,9 +324,11 @@ aggregate accuracy and 80–93% above confidence 0.4–0.5 from 484 predictions 
 
 ## Per-Asset Results
 
-No ticker and no horizon from 5 to 30 days beat always calling "up" (0 of 84
-ticker × horizon cells with a CI above zero; 7 significantly below) or a coin
-flip on Brier (0 of 84; 3 significantly worse: TSLA 10d, BTC-USD 5d and 10d).
+Across 84 ticker and horizon combinations, no 95% block-bootstrap interval
+showed an advantage on either metric. Seventeen cells trailed always calling
+"up" on traded accuracy. Four trailed a coin flip on Brier score, TSLA at
+7 and 10 days and BTC-USD at 5 and 10 days. Intervals are per comparison.
+
 The per-asset table is in
 [`markov-when-to-use.md`](markov-when-to-use.md#per-asset-all-periods-530d).
 
@@ -392,10 +387,10 @@ prediction, then walks forward one day. No future data is used at any point.
 
 | Metric | Value (2021–2025) | Description |
 |--------|-------------------|-------------|
-| Traded hit rate | 56.5% | % of BUY/SELL calls whose direction matched |
-| Always "up" on the same days | 59.5% | The baseline the hit rate must beat |
-| Brier − 0.25 | −0.0013 [−0.0034, +0.0010] | Mean squared error of P(up) minus a coin flip's |
-| Central 90% interval coverage | 90.1% (2022: 89.9%) | % of outcomes inside the interval |
+| Traded hit rate | 55.6% | % of BUY/SELL calls whose direction matched |
+| Always "up" on the same days | 59.6% | The baseline the hit rate must beat |
+| Brier − 0.25 | −0.0018 [−0.0037, +0.0002] | Mean squared error of P(up) minus a coin flip's |
+| Central 90% interval coverage | 90.6% (2022: 89.9%) | % of outcomes inside the interval |
 
 ### Stressed Backtests
 
@@ -945,8 +940,11 @@ The model works without any Polymarket data — pass an empty array for
 
 ## Day-by-Day Price Trajectory
 
-When a calibrated distribution is available, the `trajectory` option generates a day-by-day price forecast with expected price,
-90% confidence intervals, and directional probability for each day up to the horizon.
+Each simulated path moves between regimes using the transition row for its
+previous state. Daily price means, probabilities of exceeding spot and
+percentiles use the same paths. Displayed ranges can widen for uncertainty
+and to preserve the preceding day's width. The separately calibrated
+terminal forecast can differ because it includes adjustments such as anchors.
 
 A trajectory table is produced **only when the model can return a calibrated
 distribution for the requested asset and horizon**. If the model abstains
@@ -997,7 +995,7 @@ Day │ Expected │     90% CI Range    │ P(up) │ Return
 |--------|-------------|
 | **Day** | Trading days from today (1 = tomorrow) |
 | **Expected** | Regime-weighted expected price (mean of Monte Carlo paths) |
-| **90% CI Range** | 5th–95th percentile of simulated prices at that day |
+| **90% CI Range** | 5th–95th percentiles with any widening described above |
 | **P(up)** | Probability price exceeds current price at this horizon |
 | **Return** | Cumulative expected return from current price |
 

@@ -110,14 +110,8 @@ FORECAST_TRANSITION_PRIOR_STRENGTH = 100
 
 
 def estimate_forecast_transition_matrix(states: list[RegimeState]) -> np.ndarray:
-    """The no-break forecast matrix (mirrors transition.ts ``estimateForecastTransitionMatrix``).
-
-    Undecayed transition counts under a Dirichlet prior centred on the default matrix with
-    ``FORECAST_TRANSITION_PRIOR_STRENGTH`` pseudo-transitions per row.
-    """
-    return estimate_transition_matrix(
-        states, None, 30, 1.0, False, prior_strength=FORECAST_TRANSITION_PRIOR_STRENGTH,
-    )
+    """Undecayed counts with a symmetric prior. No extra persistence for fitted rows."""
+    return estimate_transition_matrix(states, FORECAST_TRANSITION_PRIOR_STRENGTH / NUM_STATES, 30, 1.0)
 
 
 def estimate_conditional_transition_matrices(
@@ -292,29 +286,9 @@ def stationary_distribution(
     max_iterations: int = 1000,
     tolerance: float = 1e-10,
 ) -> np.ndarray:
-    """Compute the stationary distribution of an ergodic Markov chain.
+    """Solve the constrained stationary system, including periodic chains.
 
-    Uses repeated application of the transition matrix (power iteration).
-    For any row-stochastic P, πP = π when the chain is ergodic.
-
-    Parameters
-    ----------
-    P : np.ndarray
-        Square, row-stochastic transition matrix.
-    max_iterations : int
-        Maximum power-iteration steps.
-    tolerance : float
-        L1-convergence threshold for π.
-
-    Returns
-    -------
-    np.ndarray
-        1D probability vector summing to 1.
-
-    Raises
-    ------
-    ValueError
-        If the chain does not converge within ``max_iterations``.
+    max_iterations is retained for compatibility with the earlier iterative API.
     """
     if P.ndim != 2 or P.shape[0] != P.shape[1]:
         raise ValueError("Transition matrix must be square")
@@ -326,17 +300,14 @@ def stationary_distribution(
         raise ValueError("Transition matrix must be irreducible")
 
     n = P.shape[0]
-    pi = np.full(n, 1.0 / n, dtype=float)
-
-    for _ in range(max_iterations):
-        next_pi = pi @ P
-        if np.sum(np.abs(next_pi - pi)) < tolerance:
-            return next_pi
-        pi = next_pi
-
-    raise ValueError(
-        f"Stationary distribution did not converge in {max_iterations} iterations"
-    )
+    system = P.T - np.eye(n)
+    system[-1] = 1.0
+    target = np.zeros(n)
+    target[-1] = 1.0
+    pi = np.linalg.solve(system, target)
+    if np.min(pi) < -tolerance or not np.allclose(pi @ P, pi, atol=tolerance, rtol=0):
+        raise ValueError("Invalid stationary distribution residual")
+    return pi
 
 
 def second_largest_eigenvalue(

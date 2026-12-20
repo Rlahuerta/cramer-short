@@ -886,7 +886,7 @@ describe('applyBaseRateFloor', () => {
 });
 
 describe('base-rate floor decision surface', () => {
-  it('keeps recommendations on the pre-fix surface the live-policy floors were tuned on', async () => {
+  it('keeps the trade probabilities and expected return on the reported calibrated curve', async () => {
     const { readFileSync } = await import('fs');
     const closes: number[] = JSON.parse(
       readFileSync(new URL('./fixtures/backtest-prices.json', import.meta.url), 'utf-8'),
@@ -901,11 +901,9 @@ describe('base-rate floor decision surface', () => {
       polymarketMarkets: [],
     });
 
-    // Intervals and P(up) read the shape-preserving floor...
-    expect(interpolateSurvival(result.distribution, closes[t])).toBeLessThan(0.5);
-    expect(result.distribution[0].probability).toBeLessThan(1);
-    // ...while BUY/SELL/HOLD reads the legacy floored surface (deficit mass above the grid).
-    expect(result.actionSignal.recommendation).toBe('BUY');
+    expect(result.decisionDistribution).toEqual(result.distribution);
+    expect(result.actionSignal.expectedReturn).toBeCloseTo(result.scenarios.expectedReturn, 4);
+    expect(result.decisionScenarios).toEqual(result.scenarios);
   });
 });
 
@@ -1008,7 +1006,7 @@ describe('R²_OS validation threshold', () => {
     })).toBe(true);
   });
 
-  it('Phase 3: composite crypto validation still rejects mildly negative R² when fit support fails', () => {
+  it('Phase 3: composite crypto validation uses the same validation thresholds regardless of the diagnostic', () => {
     expect(isCompositeValidationAcceptable({
       assetType: 'crypto',
       horizon: 14,
@@ -1016,7 +1014,7 @@ describe('R²_OS validation threshold', () => {
       validationMetric: 'horizon_return',
       anchorCoverage: { quality: 'good', trustedAnchors: 2 },
       goodnessOfFit: { passes: false },
-    })).toBe(false);
+    })).toBe(true);
   });
 });
 
@@ -1076,7 +1074,7 @@ describe('Phase 4: degraded confidence policy', () => {
     })).toBe(true);
   });
 
-  it('still rejects the context-only lane when the fit support is weak', () => {
+  it('keeps the context-only lane independent of the fit diagnostic', () => {
     expect(shouldEmitContextOnlyCanonical({
       ticker: 'BTC-USD',
       assetType: 'crypto',
@@ -1084,7 +1082,7 @@ describe('Phase 4: degraded confidence policy', () => {
       outOfSampleR2: null,
       anchorCoverage: { quality: 'good', trustedAnchors: 3 },
       goodnessOfFit: { passes: false },
-    })).toBe(false);
+    })).toBe(true);
   });
 });
 
@@ -1228,7 +1226,7 @@ describe('computeMarkovDistribution (integration)', () => {
     expect(result.scenarios.pUp).toBeCloseTo(cdfPUp, 2);
   });
 
-  it('trajectory P(Up) is aligned with calibrated CDF at final day', async () => {
+  it('reports trajectory probabilities separately from calibrated terminal scenarios', async () => {
     const result = await computeMarkovDistribution({
       ticker: 'TEST',
       horizon: 7,
@@ -1244,9 +1242,8 @@ describe('computeMarkovDistribution (integration)', () => {
     const finalDay = traj[traj.length - 1];
     const calPUp = interpolateSurvival(result.distribution, 118);
 
-    // Final-day trajectory P(Up) should be within 3pp of calibrated CDF P(Up)
-    // (we allow 3pp because the alignment only kicks in when divergence > 2pp)
-    expect(Math.abs(finalDay.pUp - calPUp)).toBeLessThan(0.05);
+    expect(result.scenarios.pUp).toBeCloseTo(calPUp, 3);
+    expect(finalDay.pUp * 1000).toBeCloseTo(Math.round(finalDay.pUp * 1000), 9);
   });
 });
 
@@ -1828,7 +1825,7 @@ describe('markovDistributionTool output format', () => {
       polymarketMarkets: canonicalAnchors,
     });
     expect(output).toContain('P(>price)');
-    expect(output).toContain('90% CI');
+    expect(output).toContain('Sensitivity band');
     expect(output).toContain('Source');
   });
 
@@ -2228,8 +2225,7 @@ describe('computeMarkovDistribution trajectory mode', () => {
     expect(result.trajectory).toBeDefined();
     expect(result.trajectory!.length).toBe(7);
     expect(result.decisionSurface).toBe('calibrated');
-    // Decisions read the legacy calibrated surface (daily profile nu, additive floor) on the raw grid.
-    expect(result.decisionDistribution.map(p => p.price)).toEqual(result.rawDistribution.map(p => p.price));
+    expect(result.decisionDistribution).toEqual(result.distribution);
     expect(result.decisionDistribution).not.toEqual(result.rawDistribution);
     expect(result.decisionScenarios).toEqual(computeScenarioProbabilities(result.decisionDistribution, 118));
   });
@@ -2273,10 +2269,7 @@ describe('computeMarkovDistribution trajectory mode', () => {
   });
 });
 
-describe('trajectory P(up) alignment follows the horizon, not the last trajectory day', () => {
-  // Seeded GBM (mulberry32 + Box-Muller): raw trajectory P(up) is analytic, so this is deterministic. The seed
-  // must put the raw day-7 P(up) more than 2pp from the calibrated value, or no override happens (17 since the
-  // forecast drift was shrunk by 0.5, 2026-11-23).
+describe('seeded path probabilities stay independent of the calibration horizon', () => {
   const prices = (() => {
     let seed = 17;
     const u = () => {
@@ -2305,13 +2298,13 @@ describe('trajectory P(up) alignment follows the horizon, not the last trajector
       randomState: 7,
     });
 
-  it('puts the calibrated horizon P(up) on day `horizon` when the trajectory is longer', async () => {
+  it('avoids overwriting the sampled probability with a calibrated terminal point', async () => {
     const result = await run(7, 30);
     const calPUp = interpolateSurvival(result.distribution, result.currentPrice);
     const traj = result.trajectory!;
     expect(traj).toHaveLength(30);
     expect(traj[6].day).toBe(7);
-    expect(Math.abs(traj[6].pUp - calPUp)).toBeLessThan(0.0015);
+    expect(traj[6].pUp).not.toBe(Math.round(calPUp * 1000) / 1000);
   });
 
   it('leaves days past the horizon on the raw trajectory instead of the horizon value', async () => {
@@ -2866,9 +2859,9 @@ describe('GLD 30-day output validation (integration)', () => {
     expect(result.trajectory!.length).toBe(7);
   });
 
-  // --- Invariant 12: Trajectory P(Up) on the horizon day aligns with CDF P(up) ---
+  // --- Invariant 12: path statistics are internally consistent ---
   // The 7-day trajectory above stops before the 30-day horizon, so this needs one that reaches it.
-  it('trajectory P(Up) on the horizon day is within 3pp of CDF P(up)', async () => {
+  it('the terminal trajectory’s reported return is computed from its sampled mean', async () => {
     const full = await computeMarkovDistribution({
       ticker: 'GLD',
       horizon: 30,
@@ -2881,7 +2874,8 @@ describe('GLD 30-day output validation (integration)', () => {
       trajectory: true,
       trajectoryDays: 30,
     });
-    expect(Math.abs(full.trajectory![29].pUp - full.scenarios.pUp)).toBeLessThan(0.03);
+    const last = full.trajectory![29];
+    expect(parseFloat(last.cumulativeReturn)).toBeCloseTo(100 * (last.expectedPrice / currentPrice - 1), 1);
   });
 
   // --- Invariant 13: Trajectory prices are within CI bounds ---
@@ -2975,7 +2969,7 @@ describe('PR3F Lever: short-horizon crypto disagreement prior', () => {
       btcReturnThresholdMultiplier: 0.5,
     });
 
-    // The blend compares the legacy decision surfaces, raw against calibrated: read them the same way.
+    // The blend compares the decision surfaces, raw against calibrated: read them the same way.
     const rawDecisionResult = await computeMarkovDistribution({
       ticker: 'BTC-USD',
       horizon: 7,

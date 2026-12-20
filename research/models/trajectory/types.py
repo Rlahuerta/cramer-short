@@ -27,6 +27,8 @@ class TrajectoryPoint:
     p_up: float
     cumulative_return: str
     regime: RegimeState
-    # Python-only: horizon log-return scale behind p_up (Student-t around
-    # log(expected_price / current_price)).
+    # Sample standard deviation of cumulative log returns.
     sigma_n: float
+    median_price: float | None = None
+    # Retain only the last day's draws for full-window break re-centring.
+    terminal_prices: tuple[float, ...] = ()

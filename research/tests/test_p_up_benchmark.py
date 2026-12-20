@@ -49,30 +49,22 @@ def _estimate_transition_matrix(states: list[str]) -> np.ndarray:
 def _compute_empirical_p_up(
     regimes: list[str],
     log_returns: np.ndarray,
-    P: np.ndarray,
     horizon: int,
     initial_state: str,
 ) -> float:
     """Compute p_up via empirical regime up-rates."""
     from research.models.markov.regime import compute_regime_up_rates
-    from research.models.markov.core import STATE_INDEX
-    
-    P_n = np.linalg.matrix_power(P, horizon)
-    forecast = P_n[STATE_INDEX[initial_state]]
-    
-    up_rates = compute_regime_up_rates(regimes, log_returns, horizon, decay_rate=0.97)
-    
-    states = ["bull", "bear", "sideways"]
-    return sum(forecast[i] * up_rates[state] for i, state in enumerate(states))
+    return compute_regime_up_rates(regimes, log_returns, horizon, decay_rate=0.97)[initial_state]
 
 
 def _compute_trajectory_p_up(
     prices: list[float],
+    regimes: list[str],
     P: np.ndarray,
     horizon: int,
     initial_state: str,
 ) -> float:
-    """Compute p_up via trajectory simulation (student_t_survival)."""
+    """Compute p_up via state-path simulation."""
     from research.models.markov.regime import estimate_regime_stats
     from research.models.markov.core import STATE_INDEX, RegimeState, REGIME_STATES
     from research.models.trajectory.simulation import compute_trajectory
@@ -84,7 +76,6 @@ def _compute_trajectory_p_up(
     ])
     log_returns = np.log(1.0 + active_returns)
     
-    regimes = ["bull" if r > 0 else "bear" if r < 0 else "sideways" for r in active_returns]
     
     raw_stats = estimate_regime_stats(log_returns, regimes, min_obs_per_state=1)
     regime_stats: dict[RegimeState, RegimeStats] = {}
@@ -96,7 +87,7 @@ def _compute_trajectory_p_up(
     
     traj = compute_trajectory(
         prices[-1], horizon, P, regime_stats, initial_state,
-        n_samples=200, nu=5,
+        n_samples=10000, nu=5, random_state=42,
     )
     return traj[-1].p_up
 
@@ -114,31 +105,29 @@ class TestPUpBenchmark:
         initial_state = "bull"
         
         for horizon in [1, 3, 7]:
-            empirical = _compute_empirical_p_up(regimes, log_returns, P, horizon, initial_state)
-            trajectory = _compute_trajectory_p_up(prices, P, horizon, initial_state)
+            empirical = _compute_empirical_p_up(regimes, log_returns, horizon, initial_state)
+            trajectory = _compute_trajectory_p_up(prices, regimes, P, horizon, initial_state)
             
             gap = trajectory - empirical
             
             print(f"\n  horizon={horizon}: empirical={empirical:.4f}, trajectory={trajectory:.4f}, trajectory_gap={gap:+.4f}")
             
-            # The current trajectory engine analytically integrates path drifts and
-            # evaluates Student-t survival, so it can be more decisive than the
-            # empirical up-rate blend on persistent directional fixtures. Keep the
-            # benchmark qualitative: both methods should stay bullish and the gap
-            # should remain bounded instead of saturating toward certainty.
-            assert 0.60 < empirical < 0.80, (
-                f"horizon={horizon}: empirical p_up={empirical:.4f} left the expected "
-                f"bullish-but-bounded range"
-            )
-            assert 0.70 < trajectory < 0.90, (
-                f"horizon={horizon}: trajectory p_up={trajectory:.4f} left the expected "
-                f"bullish-but-bounded range"
-            )
-            assert 0.00 < gap < 0.25, (
-                f"horizon={horizon}: trajectory-empirical gap={gap:+.4f} is larger "
-                f"than the current model should need on this directional fixture"
-            )
-    
+            # At one day the state-conditional Student-t mixture has an exact
+            # reference. At later days the empirical and fitted processes can
+            # differ in either direction, even on this persistent sequence.
+            assert 0.60 < empirical < 0.80
+            if horizon == 1:
+                from research.models.markov.regime import estimate_regime_stats
+                from research.models.trajectory import student_t_survival
+                stats = estimate_regime_stats(log_returns, regimes, min_obs_per_state=1)
+                exact = sum(P[0, i] * student_t_survival(
+                    1., 1., stats[s]["meanReturn"], 1.05 * max(stats[s]["stdReturn"], .001), 5,
+                ) for i, s in enumerate(("bull", "bear", "sideways")))
+                assert trajectory == pytest.approx(exact, abs=0.015)
+            else:
+                assert 0.70 < trajectory < 0.90
+            assert abs(gap) < 0.10
+
     def test_random_walk_data(self):
         """On random walk data, both should give ~0.5."""
         rng = np.random.default_rng(99)
@@ -149,8 +138,8 @@ class TestPUpBenchmark:
         P = _estimate_transition_matrix(regimes)
         
         for horizon in [1, 7]:
-            empirical = _compute_empirical_p_up(regimes, log_returns, P, horizon, "bull")
-            trajectory = _compute_trajectory_p_up(prices, P, horizon, "bull")
+            empirical = _compute_empirical_p_up(regimes, log_returns, horizon, "bull")
+            trajectory = _compute_trajectory_p_up(prices, regimes, P, horizon, "bull")
             
             print(f"\n  random_walk h={horizon}: empirical={empirical:.4f}, trajectory={trajectory:.4f}")
             
@@ -170,8 +159,8 @@ class TestPUpBenchmark:
         P = _estimate_transition_matrix(regimes)
         
         for horizon in [1, 7]:
-            empirical = _compute_empirical_p_up(regimes, log_returns, P, horizon, "bull")
-            trajectory = _compute_trajectory_p_up(prices, P, horizon, "bull")
+            empirical = _compute_empirical_p_up(regimes, log_returns, horizon, "bull")
+            trajectory = _compute_trajectory_p_up(prices, regimes, P, horizon, "bull")
             
             print(f"\n  strong_bull h={horizon}: empirical={empirical:.4f}, trajectory={trajectory:.4f}")
             
@@ -191,8 +180,8 @@ class TestPUpBenchmark:
             log_returns = np.log(1.0 + returns)
             P = _estimate_transition_matrix(regimes)
             
-            empirical = _compute_empirical_p_up(regimes, log_returns, P, 7, "bull")
-            trajectory = _compute_trajectory_p_up(prices, P, 7, "bull")
+            empirical = _compute_empirical_p_up(regimes, log_returns, 7, "bull")
+            trajectory = _compute_trajectory_p_up(prices, regimes, P, 7, "bull")
             
             empirical_vals.append(empirical)
             trajectory_vals.append(trajectory)

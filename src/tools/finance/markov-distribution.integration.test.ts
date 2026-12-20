@@ -208,7 +208,7 @@ describe('markov_distribution integration — R²_OS', () => {
     // 90 returns > 50 threshold → R²_OS should be computed
     expect(result.metadata.outOfSampleR2).not.toBeNull();
     expect(typeof result.metadata.outOfSampleR2).toBe('number');
-    expect(result.metadata.validationMetric).toBe('daily_return');
+    expect(result.metadata.validationMetric).toBe('horizon_return');
   });
 
   it('R²_OS is null when fewer than 50 days of history', async () => {
@@ -724,8 +724,8 @@ describe('MARKOV_DISTRIBUTION_DESCRIPTION export', () => {
     expect(MARKOV_DISTRIBUTION_DESCRIPTION).toContain('Do NOT use');
   });
 
-  it('mentions Polymarket and confidence intervals', () => {
+  it('describes probability bands as sensitivity estimates', () => {
     expect(MARKOV_DISTRIBUTION_DESCRIPTION).toContain('Polymarket');
-    expect(MARKOV_DISTRIBUTION_DESCRIPTION).toMatch(/confidence interval|CI bound/i);
+    expect(MARKOV_DISTRIBUTION_DESCRIPTION).toContain('Monte Carlo sensitivity bands');
   });
 });

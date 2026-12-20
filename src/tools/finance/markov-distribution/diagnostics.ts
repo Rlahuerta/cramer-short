@@ -6,7 +6,7 @@ import {
   type RegimeState,
   type TransitionMatrix,
 } from './core.js';
-import { normalCDF } from './confidence-intervals.js';
+import { mulberry32, normalCDF } from './confidence-intervals.js';
 import { buildDefaultMatrix, estimateTransitionMatrix } from './transition.js';
 
 /** Result of chi-squared goodness-of-fit test for the transition matrix. */
@@ -15,7 +15,7 @@ export interface GoodnessOfFitResult {
   chiSquared: number;
   /** Degrees of freedom */
   degreesOfFreedom: number;
-  /** Approximate p-value (higher = better fit; < 0.05 suggests poor Markov fit) */
+  /** Tail probability under the first-order or supplied reference chain */
   pValue: number;
   /** Whether the model passes the test at α=0.05 */
   passes: boolean;
@@ -24,21 +24,64 @@ export interface GoodnessOfFitResult {
 // Goodness-of-fit: Chi-squared test for Markov transition matrix
 // ---------------------------------------------------------------------------
 
-/**
- * Chi-squared goodness-of-fit test comparing observed transition counts
- * against expected counts from the estimated transition matrix.
- *
- * Tests H₀: the observed transitions are consistent with the estimated P.
- * A low p-value (< 0.05) means the Markov assumption is a poor fit.
- *
- * Uses the Wilson–Hilferty approximation for the chi-squared CDF.
- */
+// Conditional independence of previous and next state given the current state.
+// Refit all row and column margins on each simulated sequence, including sparse cells.
+function orderStatistic(sequence: Uint8Array): { chiSquared: number; degreesOfFreedom: number } {
+  const triples = new Uint32Array(27);
+  const incoming = new Uint32Array(9);
+  const outgoing = new Uint32Array(9);
+  const totals = new Uint32Array(3);
+  for (let t = 1; t < sequence.length - 1; t++) {
+    const a = sequence[t - 1], b = sequence[t], c = sequence[t + 1];
+    triples[9 * b + 3 * a + c]++;
+    incoming[3 * b + a]++;
+    outgoing[3 * b + c]++;
+    totals[b]++;
+  }
+  let chiSquared = 0, degreesOfFreedom = 0;
+  for (let b = 0; b < NUM_STATES; b++) {
+    if (!totals[b]) continue;
+    let rows = 0, cols = 0;
+    for (let a = 0; a < NUM_STATES; a++) {
+      if (incoming[3 * b + a]) rows++;
+      if (outgoing[3 * b + a]) cols++;
+      for (let c = 0; c < NUM_STATES; c++) {
+        const expected = incoming[3 * b + a] * outgoing[3 * b + c] / totals[b];
+        if (expected > 0) chiSquared += (triples[9 * b + 3 * a + c] - expected) ** 2 / expected;
+      }
+    }
+    degreesOfFreedom += (rows - 1) * (cols - 1);
+  }
+  return { chiSquared, degreesOfFreedom };
+}
+
+/** Without an external reference, test for second-order dependence under a
+ * fitted first-order chain. Only supply P for an independently specified null. */
 export function transitionGoodnessOfFit(
   states: RegimeState[],
-  P: TransitionMatrix,
-  alpha = 0.1,  // same Dirichlet prior used during estimation
+  P?: TransitionMatrix,
+  alpha = 0.1,
 ): GoodnessOfFitResult | null {
-  if (states.length < 50) return null; // not enough data for reliable test
+  if (states.length < 50) return null;
+  if (!P) {
+    const seq = Uint8Array.from(states, state => STATE_INDEX[state]);
+    const observed = orderStatistic(seq);
+    if (!observed.degreesOfFreedom) return null;
+    const fitted = estimateTransitionMatrix(states, alpha, 2, 1);
+    const random = mulberry32(202612);
+    let extreme = 0;
+    const draws = 99;
+    for (let k = 0; k < draws; k++) {
+      for (let t = 1; t < seq.length; t++) {
+        const row = fitted[seq[t - 1]];
+        const u = random();
+        seq[t] = u < row[0] ? 0 : u < row[0] + row[1] ? 1 : 2;
+      }
+      if (orderStatistic(seq).chiSquared >= observed.chiSquared) extreme++;
+    }
+    const pValue = (extreme + 1) / (draws + 1);
+    return { ...observed, pValue, passes: pValue >= 0.05 };
+  }
 
   // Build observed count matrix
   const observed: number[][] = Array.from({ length: NUM_STATES }, () =>
@@ -225,24 +268,18 @@ export function detectStructuralBreak(
 // 7. R²_OS out-of-sample validation
 // ---------------------------------------------------------------------------
 
-/**
- * Compute out-of-sample R² vs. historical-average baseline.
- * R²_OS > 0 means the Markov model adds value over naive mean forecast.
- *
- * R²_OS = 1 − Σ(actual − predicted)² / Σ(actual − mean(actual))²
- * (Nguyen 2018, IJFS; Campbell & Thompson 2008)
- */
-export function computeR2OS(
-  actualReturns: number[],
-  predictedReturns: number[],
-): number {
-  if (actualReturns.length < 2) return 0;
-  const mean = actualReturns.reduce((s, v) => s + v, 0) / actualReturns.length;
-  let ssRes = 0, ssTot = 0;
-  for (let i = 0; i < actualReturns.length; i++) {
-    ssRes += (actualReturns[i] - predictedReturns[i]) ** 2;
-    ssTot += (actualReturns[i] - mean) ** 2;
+/** With a supplied causal baseline, compare squared errors on the same held-out observations.
+ * The two-argument form retains the ordinary sample R² convention for descriptive callers. */
+export function computeR2OS(actual: number[], predicted: number[]): number;
+export function computeR2OS(actual: number[], predicted: number[], baseline: number[]): number | null;
+export function computeR2OS(actual: number[], predicted: number[], baseline?: number[]): number | null {
+  if (actual.length < 2) return baseline ? null : 0;
+  const mean = actual.reduce((sum, v) => sum + v, 0) / actual.length;
+  let error = 0, reference = 0;
+  for (let i = 0; i < actual.length; i++) {
+    error += (actual[i] - predicted[i]) ** 2;
+    reference += (actual[i] - (baseline ? baseline[i] : mean)) ** 2;
   }
-  if (ssTot < 1e-14) return 0;
-  return 1 - ssRes / ssTot;
+  if (reference < 1e-14 || !Number.isFinite(error + reference)) return baseline ? null : 0;
+  return 1 - error / reference;
 }

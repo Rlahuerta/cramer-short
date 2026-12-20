@@ -1,6 +1,6 @@
 # When to Use the Markov Model
 
-**Last Updated:** 2026-11-25
+**Last Updated:** 2026-12-20
 **Evidence:** 14 tickers × 6 horizons (5–30d), daily walk-forward over 2021–2025 with the live settings
 (`bun run src/tools/finance/backtest/long-history-skill.ts`; see [Evidence Base](#evidence-base))
 
@@ -8,8 +8,8 @@
 
 ## Quick Answer
 
-**The model has no measured directional edge.** Over 2021–2025 its BUY/SELL calls were right **56.5%** of the time,
-**3.0pp less** than always calling "up" on the same days (59.5%, 95% CI of the gap [−3.6, −2.5]pp). No ticker and no
+**The model has no measured directional edge.** Over 2021–2025 its BUY/SELL calls were right **55.6%** of the time,
+**3.9pp less** than always calling "up" on the same days (59.6%, 95% CI of the gap [−4.6, −3.4]pp). No ticker and no
 horizon from 5 to 30 days beat always calling "up", and none beat a coin flip on Brier score. Because the model calls
 "up" most of the time, its hit rate tracks the market: about 60% in rising years, about 40% in the 2022 decline.
 
@@ -32,32 +32,32 @@ All tickers and horizons pooled, by period (traded = BUY/SELL calls; Brier again
 
 | Period | Up-moves | Model hit rate | Always "up" | Gap [95% CI] | Brier − 0.25 [95% CI] |
 |--------|----------|----------------|-------------|--------------|-----------------------|
-| 2021 | 63% | 61.5% | 63.4% | −1.9pp [−2.6, −1.3] | −0.0047 [−0.0102, +0.0021] |
-| 2022 (decline) | 43% | 39.6% | 41.7% | −2.0pp [−4.4, +0.1] | **+0.0133** [+0.0113, +0.0159] |
-| 2023 | 63% | 58.1% | 62.7% | −4.6pp [−5.4, −3.9] | +0.0026 [−0.0018, +0.0070] |
-| 2024–25 | 64% | 61.4% | 64.4% | −2.9pp [−3.5, −2.4] | **−0.0097** [−0.0127, −0.0063] |
-| **All** | 59% | **56.5%** | **59.5%** | **−3.0pp** [−3.6, −2.5] | −0.0013 [−0.0034, +0.0010] |
+| 2021 | 63% | 60.4% | 63.2% | −2.7pp [−3.5, −2.0] | −0.0065 [−0.0111, −0.0007] |
+| 2022 (decline) | 43% | 40.2% | 42.6% | −2.4pp [−4.8, −0.2] | +0.0143 [+0.0124, +0.0166] |
+| 2023 | 63% | 55.6% | 62.9% | −7.4pp [−8.4, −6.4] | +0.0022 [−0.0017, +0.0061] |
+| 2024–25 | 64% | 61.1% | 64.3% | −3.3pp [−4.0, −2.7] | −0.0108 [−0.0133, −0.0075] |
+| **All** | 59% | **55.6%** | **59.6%** | **−3.9pp** [−4.6, −3.4] | −0.0018 [−0.0037, +0.0002] |
 
-The probabilities beat a coin flip only in the 2024–25 rise and were worse than one in the 2022 decline.
+The probabilities beat a coin flip in 2021 and 2024–25 and were worse than one in the 2022 decline.
 
 ### Per asset (all periods, 5–30d)
 
 | Asset | Gap vs always "up", across horizons | Brier − 0.25, across horizons | Cells significantly worse |
 |-------|-------------------------------------|-------------------------------|---------------------------|
-| SPY | −4.5 to −1.8pp | −0.019 to −0.004 | — |
-| QQQ | −5.6 to −1.8pp | −0.013 to +0.000 | — |
-| VOO | −4.8 to −1.6pp | −0.019 to −0.004 | — |
-| VTI | −4.8 to −1.2pp | −0.016 to −0.002 | — |
-| DIA | −5.6 to −1.4pp | +0.001 to +0.005 | — |
-| GLD | −5.3 to −0.8pp | −0.011 to −0.002 | 30d (vs always "up") |
-| IAU | −4.9 to −0.3pp | −0.010 to −0.002 | 14d, 30d (vs always "up") |
-| MSFT | −3.9 to −2.2pp | −0.000 to +0.008 | — |
-| NVDA | −3.3 to −0.2pp | −0.017 to −0.005 | 5d (vs always "up") |
-| GOOGL | −5.0 to −1.5pp | −0.011 to +0.002 | — |
-| AMZN | −8.1 to −1.1pp | +0.002 to +0.018 | 30d (vs always "up") |
-| AAPL | −6.8 to −2.1pp | −0.003 to +0.015 | 30d (vs always "up") |
-| TSLA | −7.3 to −1.4pp | +0.002 to +0.022 | 10d (vs a coin flip) |
-| BTC-USD | −3.9 to +0.0pp | +0.005 to +0.010 | 5d (vs always "up"); 5d, 10d (vs a coin flip) |
+| SPY | −5.2 to −1.9pp | −0.022 to −0.003 | — |
+| QQQ | −6.4 to −2.9pp | −0.016 to +0.002 | 5d (vs always "up") |
+| VOO | −5.2 to −1.7pp | −0.023 to −0.001 | — |
+| VTI | −4.7 to −2.7pp | −0.021 to −0.001 | — |
+| DIA | −7.3 to −1.7pp | −0.000 to +0.005 | 14d (vs always "up") |
+| GLD | −7.2 to −1.5pp | −0.012 to −0.003 | 14d, 20d, 30d (vs always "up") |
+| IAU | −7.5 to −0.1pp | −0.011 to −0.002 | 14d, 20d, 30d (vs always "up") |
+| MSFT | −5.4 to −1.9pp | +0.000 to +0.005 | 5d (vs always "up") |
+| NVDA | −3.5 to −1.3pp | −0.018 to −0.004 | 5d, 7d (vs always "up") |
+| GOOGL | −4.8 to −1.8pp | −0.015 to +0.002 | — |
+| AMZN | −8.0 to −1.7pp | +0.001 to +0.018 | 20d (vs always "up") |
+| AAPL | −7.1 to −1.6pp | −0.003 to +0.015 | 7d, 30d (vs always "up") |
+| TSLA | −6.9 to +0.0pp | +0.004 to +0.019 | 14d (vs always "up") and 7d, 10d (vs a coin flip) |
+| BTC-USD | −5.7 to −2.9pp | +0.005 to +0.011 | 5d, 10d (vs always "up") and 5d, 10d (vs a coin flip) |
 
 No cell's CI cleared zero in the model's favour. Earlier versions of this guide listed "confirmed" assets and horizons
 with 65–89% accuracy; those came from a 2024–25 audit scored against a coin flip, and they do not hold over 2021–2025
@@ -85,10 +85,10 @@ a signal.
 | Metric | What It Is | What to Look For |
 |--------|------------|------------------|
 | **P(up)** | Probability price goes up | A lean, not an edge: it did not beat a coin flip over 2021–2025 |
-| **Central 90% interval** | Range the horizon price should fall in 90% of the time | Covered 90.1% of outcomes over 2021–2025 and 89.9% in the 2022 decline (95%: 94.9%, 99%: 98.9%) |
+| **Central 90% interval** | Range the horizon price should fall in 90% of the time | Covered 90.6% of outcomes over 2021–2025 and 89.9% in the 2022 decline (95%: 95.2%, 99%: 99.0%) |
 | **Confidence** | Model-agreement score (0–1) | Not a reliability signal: it did not predict accuracy (2026-11-25) |
 | **Brier Score** | Mean squared error of P(up) | 0.25 = a coin flip; lower is better |
-| **Directional Accuracy** | % of correct BUY/SELL calls | 56.5% over 2021–2025, below always calling "up" (59.5%) |
+| **Directional Accuracy** | % of correct BUY/SELL calls | 55.6% over 2021–2025, below always calling "up" (59.6%) |
 | **Track record** | How often this call (BUY or SELL) was right for the asset type at this horizon, next to the share of all days that moved its way | Shown under every BUY/SELL; a hit rate no higher than the base rate means the call has not beaten simply following the market |
 
 ### How to Read the Decision Card
@@ -104,12 +104,12 @@ Mixing: 85% Markov / 15% Anchors
   90% CI: $510.30 – $560.10
   Confidence: 0.32
 
-📏 Track record (etf at 14d, measured on DIA, QQQ, SPY, VOO, VTI, 2021-2025): BUY calls were right 64% of 4,663 daily calls; the price rose on 64% of all days.
+📏 Track record (etf at 14d, measured on DIA, QQQ, SPY, VOO, VTI, 2021-2025): BUY calls were right 65% of 4,511 daily calls. The price rose on 64% of all days.
 ```
 
 **Interpretation:**
 - **BUY** with a 68% modelled chance of upside — the model's lean, not a measured edge
-- **Track record**: ETF BUY calls at 14 days were right 64% of the time, and the price rose on 64% of all days, so
+- **Track record**: ETF BUY calls at 14 days were right 65% of the time, and the price rose on 64% of all days, so
   the call has done about as well as simply following the market. SELL calls show the same comparison against the
   share of days the price fell. The record covers 1–30 day horizons; for other horizons, for HOLD, and where fewer than
   30 such calls were measured, none is shown.
@@ -122,7 +122,7 @@ Mixing: 85% Markov / 15% Anchors
 
 | Scenario | Why | What to Do |
 |----------|-----|------------|
-| **Declining markets** | The model calls "up" most of the time; in 2022 its calls were right 39.6% of the time and its probabilities were worse than a coin flip | Do not read a BUY as protection against a downturn |
+| **Declining markets** | The model calls "up" most of the time; in 2022 its calls were right 40.2% of the time and its probabilities were worse than a coin flip | Do not read a BUY as protection against a downturn |
 | **Earnings week** | No fundamental data; can't capture earnings surprises | Check the earnings calendar |
 | **Macro shocks** (Fed, CPI) | Price history only; may miss regime shifts | Wait 1–2 days post-announcement for the regime to stabilize |
 | **Abstain / no calibrated distribution** | Trusted anchors missing or regime signal too weak | Skip. Do not treat absence of output or fallback text as a signal |
@@ -134,8 +134,8 @@ Mixing: 85% Markov / 15% Anchors
 
 > "I want to know if SPY is likely to be higher in 20 days for a swing trade."
 
-**Verdict:** Use it for the range, not the direction. SPY 20d calls were 4.5pp below always calling "up" over 2021–2025
-(CI [−11.0, +0.7]pp); the distribution and its interval tell you how wide the outcomes are. If the model abstains,
+**Verdict:** Use it for the range, not the direction. SPY 20d calls were 4.3pp below always calling "up" over 2021–2025
+(CI [−11.5, +1.9]pp); the distribution and its interval tell you how wide the outcomes are. If the model abstains,
 skip.
 
 > "I want BTC 14d direction for a crypto trade."
@@ -148,7 +148,7 @@ BTC is fallback reasoning, not validated Markov output.
 
 ## How to Use It Well
 
-1. **Read the distribution and interval, not the BUY/SELL** — the central 90% interval caught 89.9–90.9% of outcomes
+1. **Read the distribution and interval, not the BUY/SELL** — the central 90% interval caught 89.9–91.5% of outcomes
    in every period from 2021 to 2025, the 2022 decline included; the direction has no measured edge
 2. **Stay within 30 days** — beyond that the Markov signal mixes away
 3. **Combine with fundamentals** — use Cramer-Short's other tools (SEC filings, financial metrics) for earnings and

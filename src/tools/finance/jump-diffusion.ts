@@ -3,23 +3,9 @@
  *
  * Mirrors `research/models/jump_diffusion.py`. Pure math; no side effects.
  *
- * The Merton (1976) jump-diffusion model adds a compound Poisson term to GBM:
- *
- *   dS_t / S_t = (μ − λ·κ) dt + σ dW_t + (J − 1) dN_t
- *
- * where:
- *   - N_t is a Poisson process with intensity λ (jumps per unit time);
- *   - log(J) ~ N(μ_J, σ_J²) — the jump multiplier is log-normal;
- *   - κ = E[J − 1] = exp(μ_J + σ_J²/2) − 1 is the expected percentage jump;
- *   - λ·κ is the **drift compensator** that keeps E[dS/S] = μ dt.
- *
- * Without the compensator the simulated drift drifts upward (or down) by
- * λ·κ per unit time, double-counting the jump's expected impact.
- *
- * In daily-discretised form, with N independent jump events e (each having
- * its own intensity λ_e, log-mean μ_J,e, log-vol σ_J,e):
- *
- *   r_t = (μ_t − Σ_e λ_e · κ_e) Δt + σ_t √Δt · Z + Σ_e Bern(λ_e Δt) · N(μ_J,e, σ_J,e²)
+ * Each independent event has a daily probability q and a lognormal
+ * multiplier J. Subtract log(1 + q * (E[J] - 1)) from each day's log
+ * drift to leave the expected price multiplier unchanged.
  */
 
 import { transformQToP } from './rnd-integration.js';
@@ -87,7 +73,7 @@ export const JUMP_DEFAULTS: Record<'etf' | 'equity' | 'crypto' | 'commodity' | '
 export interface JumpEventSpec {
   /** Identifier for provenance (e.g., the Polymarket market slug). */
   id: string;
-  /** Physical-measure daily Poisson intensity (jumps/day). 0 ≤ λ ≤ 0.95. */
+  /** Physical-measure daily Bernoulli probability, capped at 0.95. */
   dailyIntensity: number;
   /** Mean of log(J) for this event. */
   meanLogJump: number;
@@ -108,16 +94,8 @@ export interface JumpEventSpec {
  *
  *   λ_daily = λ_total / horizonDays
  *
- * This is the **correct** continuous-time hazard, not the linear
- * approximation `p / horizonDays` (which only matches for p ≪ 1 and
- * over-estimates λ for large p).
- *
- * @param p Probability that the event occurs *at all* over the horizon
- *          (0 < p < 1). Must already be in physical measure (apply
- *          {@link transformQToP} first).
- * @param horizonDays Days until settlement (≥ 1).
- * @returns Per-day jump intensity, capped at 0.95 to keep
- *          Bern(λ_daily) ≪ 1 per step.
+ * Kept for consumers of the capped continuous-time hazard. Forecast
+ * simulation uses the discrete probability of at least one jump instead.
  */
 export function polymarketProbToHazard(p: number, horizonDays: number): number {
   if (p <= 0) return 0;
@@ -151,7 +129,8 @@ export function buildJumpEventSpec(
   jumpDirection: JumpDirection = 'unknown',
 ): JumpEventSpec {
   const pPhysical = transformQToP(raw, historicalDriftAnnual, riskFreeRate, volatilityAnnual, horizonDays);
-  const dailyIntensity = polymarketProbToHazard(pPhysical, horizonDays);
+  // (1 - q)^days = 1 - p before the existing daily risk cap.
+  const dailyIntensity = Math.min(0.95, -Math.expm1(Math.log1p(-pPhysical) / Math.max(1, horizonDays)));
   return {
     id,
     dailyIntensity,
@@ -162,18 +141,14 @@ export function buildJumpEventSpec(
 }
 
 /**
- * Daily Merton drift compensator:
- *
- *   c_t = Σ_e λ_e · (exp(μ_J,e + σ_J,e² / 2) − 1)
- *
- * Subtract from `μ_t · Δt` (in log-space, Δt = 1 day) to keep the
- * post-jump expected return equal to `μ_t`.
+ * Exact daily log offset for independent Bernoulli jumps. Subtract the log
+ * of each expected multiplier to preserve the pre-jump mean price.
  */
 export function jumpDriftCompensator(events: readonly JumpEventSpec[]): number {
   let c = 0;
   for (const e of events) {
-    const kappa = Math.exp(e.meanLogJump + (e.stdLogJump * e.stdLogJump) / 2) - 1;
-    c += e.dailyIntensity * kappa;
+    const kappa = Math.expm1(e.meanLogJump + (e.stdLogJump * e.stdLogJump) / 2);
+    c += Math.log1p(e.dailyIntensity * kappa);
   }
   return c;
 }

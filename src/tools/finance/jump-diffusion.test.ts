@@ -60,7 +60,7 @@ describe('jumpDriftCompensator', () => {
   });
   test('single event matches κ formula', () => {
     const e: JumpEventSpec = { id: 'x', dailyIntensity: 0.01, meanLogJump: -0.05, stdLogJump: 0.03 };
-    const expected = 0.01 * (Math.exp(-0.05 + 0.03 * 0.03 / 2) - 1);
+    const expected = Math.log1p(0.01 * Math.expm1(-0.05 + 0.03 * 0.03 / 2));
     expect(jumpDriftCompensator([e])).toBeCloseTo(expected, 14);
   });
   test('compensator is additive across events', () => {
@@ -72,6 +72,12 @@ describe('jumpDriftCompensator', () => {
 });
 
 describe('buildJumpEventSpec', () => {
+  test('the daily Bernoulli draws recover the physical settlement probability', () => {
+    for (const days of [1, 2, 10]) {
+      const spec = buildJumpEventSpec(0.5, days, 0.05, 0.05, 0.2, JUMP_DEFAULTS.equity, 'even');
+      expect(1 - (1 - spec.dailyIntensity) ** days).toBeCloseTo(0.5, 7);
+    }
+  });
   test('raw=0.30, horizon=30, equity prior produces sensible spec', () => {
     const spec = buildJumpEventSpec(0.30, 30, 0.10, 0.05, 0.20, JUMP_DEFAULTS.equity, 'mkt-1');
     expect(spec.id).toBe('mkt-1');

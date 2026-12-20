@@ -41,14 +41,15 @@ const BTC_14D_ABSTAIN_REASON =
 // these steps; Brier improves at every horizon (pooled live-config benchmark: -0.0021, 95% CI [-0.0029, -0.0013]).
 // Refreshed again 2026-11-23 for the return HMM on log returns (pooled benchmark: no-harm, +0.00004).
 // Refreshed again 2026-11-23 for the 0.5 forecast drift shrink: Brier improves at every horizon.
+// Symmetric fitted rows, origin-conditioned calibration, path variance and unified decisions.
 const BTC_FIXTURE_BASELINE = {
   '1d': {
     markovOnly: {
       observationCount: 96,
       tradedCount: null,
-      abstainCount: 53,
-      directionalAccuracy: 0.46511627906976744,
-      brierScore: 0.252923495283106,
+      abstainCount: 39,
+      directionalAccuracy: 0.47368421052631576,
+      brierScore: 0.2507716018153935,
       structuralBreakCount: 0,
       ready: true,
       pendingReasons: [],
@@ -78,9 +79,9 @@ const BTC_FIXTURE_BASELINE = {
     markovOnly: {
       observationCount: 96,
       tradedCount: null,
-      abstainCount: 34,
-      directionalAccuracy: 0.532258064516129,
-      brierScore: 0.252191617773533,
+      abstainCount: 27,
+      directionalAccuracy: 0.5507246376811594,
+      brierScore: 0.250248256096272,
       structuralBreakCount: 0,
       ready: true,
       pendingReasons: [],
@@ -110,9 +111,9 @@ const BTC_FIXTURE_BASELINE = {
     markovOnly: {
       observationCount: 96,
       tradedCount: null,
-      abstainCount: 30,
-      directionalAccuracy: 0.48484848484848486,
-      brierScore: 0.25388973881446103,
+      abstainCount: 24,
+      directionalAccuracy: 0.5277777777777778,
+      brierScore: 0.25153898354260057,
       structuralBreakCount: 0,
       ready: true,
       pendingReasons: [],
@@ -142,9 +143,9 @@ const BTC_FIXTURE_BASELINE = {
     markovOnly: {
       observationCount: 95,
       tradedCount: null,
-      abstainCount: 14,
-      directionalAccuracy: 0.5432098765432098,
-      brierScore: 0.2515787744832853,
+      abstainCount: 16,
+      directionalAccuracy: 0.5443037974683544,
+      brierScore: 0.2506600007324991,
       structuralBreakCount: 0,
       ready: true,
       pendingReasons: [],
@@ -174,9 +175,9 @@ const BTC_FIXTURE_BASELINE = {
     markovOnly: {
       observationCount: 93,
       tradedCount: null,
-      abstainCount: 13,
-      directionalAccuracy: 0.5125,
-      brierScore: 0.2522807605541478,
+      abstainCount: 12,
+      directionalAccuracy: 0.5308641975308642,
+      brierScore: 0.2518059077028093,
       structuralBreakCount: 0,
       ready: true,
       pendingReasons: [],
@@ -537,11 +538,10 @@ describe('combined short-horizon benchmark', () => {
     ).length;
 
     expect(naiveOneDay.steps.length).toBe(122);
-    expect(naiveHoldCount).toBe(59);
+    expect(naiveHoldCount).toBe(54);
     expect(naiveBreakCount).toBe(8);
     expect(report.horizons['1d'].markovOnly.observationCount).toBeLessThan(naiveOneDay.steps.length);
-    // Since the 400-iteration HMM budget (2026-11-23) the live policy lowers 1d abstentions again (53 vs 59 with
-    // the 0.5 drift shrink and the 1.05 volatility scale); it also detects fewer breaks than the naive config (0 vs 8).
+    // The policy still lowers abstentions and detects fewer breaks on this fixture.
     expect(report.horizons['1d'].markovOnly.abstainCount).toBeLessThan(naiveHoldCount);
     expect(report.horizons['1d'].markovOnly.structuralBreakCount).toBeLessThan(naiveBreakCount);
     expect(report.horizons['7d'].combinedArbitrated.pendingReasons).toEqual([BTC_7D_ABSTAIN_REASON]);

@@ -15,8 +15,7 @@ import numpy as np
 from research.models.markov import NUM_STATES, RegimeState, REGIME_STATES, STATE_INDEX
 from research.models.markov.core import FORECAST_VOL_SCALE
 from research.models.jump_diffusion import JumpEventSpec, jump_drift_compensator
-from research.models.trajectory.distributions import student_t_ppf, student_t_survival
-from research.models.trajectory.driftvol import _mat_pow
+from research.models.trajectory.driftvol import _normalize_state_weight_vector
 from research.models.trajectory.types import RegimeStats, TrajectoryPoint
 
 
@@ -52,129 +51,63 @@ def compute_trajectory(
     random_state: int | None = None,
     drift_scale: float = 1.0,
 ) -> list[TrajectoryPoint]:
-    initial_idx = STATE_INDEX[initial_state]
     trajectory: list[TrajectoryPoint] = []
-
-    regime_weights_per_day: list[np.ndarray] = []
-    for d in range(1, days + 1):
-        Pd = _mat_pow(P, d)
-        if start_mixture:
-            weights = np.zeros(NUM_STATES)
-            for state, w in start_mixture.items():
-                idx = STATE_INDEX[state]
-                weights += w * Pd[idx]
-            regime_weights_per_day.append(weights)
-        else:
-            regime_weights_per_day.append(Pd[initial_idx])
-
-    daily_drifts = np.zeros(days)
-    daily_vols = np.zeros(days)
-
+    rng = np.random.default_rng(random_state) if random_state is not None else np.random
+    means = np.array([regime_stats[s].mean_return for s in REGIME_STATES])
+    stds = np.array([regime_stats[s].std_return for s in REGIME_STATES])
+    p = _normalize_state_weight_vector(
+        [start_mixture.get(s, 0) for s in REGIME_STATES]
+        if start_mixture else np.eye(NUM_STATES)[STATE_INDEX[initial_state]]
+    )
+    regimes = rng.choice(NUM_STATES, size=n_samples, p=p)
+    transition_cdf = np.cumsum(P, axis=1)
+    regime_weights_per_day = []
+    paths = np.zeros((n_samples, days))
+    compensation = jump_drift_compensator(jump_spec or [])
     for d in range(days):
-        weights = regime_weights_per_day[d]
-
-        mu_obs = sum(
-            weights[i] * regime_stats[state].mean_return
-            for i, state in enumerate(REGIME_STATES)
-        )
-
-        var_of_means = sum(
-            weights[i] * (regime_stats[state].mean_return - mu_obs) ** 2
-            for i, state in enumerate(REGIME_STATES)
-        )
-        expected_var = sum(
-            weights[i] * regime_stats[state].std_return ** 2
-            for i, state in enumerate(REGIME_STATES)
-        )
-        sigma_obs = math.sqrt(expected_var + var_of_means)
-
-        mu_obs += momentum_adjustment
-
+        p = p @ P
+        regime_weights_per_day.append(p)
+        regimes = (rng.random((n_samples, 1)) >= transition_cdf[regimes, :-1]).sum(axis=1)
+        mean = float(p @ means)
+        vol = math.sqrt(float(p @ (stds**2 + (means - mean)**2)))
+        drift, sigma = mean + momentum_adjustment, vol
         if hmm_override:
             w = hmm_override.get("weight", 0.0)
-            hmm_drift = hmm_override.get("drift", mu_obs)
-            hmm_vol = hmm_override.get("vol", sigma_obs)
-            mu_obs = w * hmm_drift + (1 - w) * mu_obs
-            sigma_obs = w * hmm_vol + (1 - w) * sigma_obs
-
-        if empirical_daily_vol:
-            sigma_obs = max(sigma_obs, empirical_daily_vol)
-
-        daily_drifts[d] = mu_obs * drift_scale
-        daily_vols[d] = sigma_obs * FORECAST_VOL_SCALE
-
-    if garch_scales:
-        for d in range(min(days, len(garch_scales))):
+            drift = w * hmm_override.get("drift", drift) + (1 - w) * drift
+            sigma = w * hmm_override.get("vol", sigma) + (1 - w) * sigma
+        sigma = max(sigma, empirical_daily_vol or 0) * FORECAST_VOL_SCALE
+        if garch_scales and d < len(garch_scales):
             k = garch_scales[d]
             if math.isfinite(k) and k > 0:
-                daily_vols[d] *= k
-
-    has_jumps = bool(jump_spec)
-    if has_jumps:
-        # Merton jump-diffusion compensator: ensures the drift-adjusted process
-        # has expected return μ dt (risk-neutral). Note: expected_price reflects
-        # the mean, which exceeds the median for positively skewed jump distributions.
-        compensator = jump_drift_compensator(jump_spec)
-        daily_drifts -= compensator
-
-    paths = np.zeros((n_samples, days))
-    if random_state is None:
-        for s in range(n_samples):
-            cum_log_return = 0.0
-            for d in range(days):
-                u = np.random.random()
-                z = student_t_ppf(u, nu)
-                scaled_vol = daily_vols[d] * math.sqrt((nu - 2) / nu) if nu > 2 else daily_vols[d]
-                cum_log_return += daily_drifts[d] + z * scaled_vol
-
-                if has_jumps:
-                    for e in jump_spec:
-                        if np.random.random() < e.daily_intensity:
-                            u1 = max(1e-12, np.random.random())
-                            u2 = np.random.random()
-                            z_j = math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2)
-                            cum_log_return += e.mean_log_jump + z_j * e.std_log_jump
-
-                paths[s, d] = cum_log_return
-    else:
-        rng = np.random.default_rng(random_state)
-        for s in range(n_samples):
-            cum_log_return = 0.0
-            for d in range(days):
-                u = rng.random()
-                z = student_t_ppf(u, nu)
-                scaled_vol = daily_vols[d] * math.sqrt((nu - 2) / nu) if nu > 2 else daily_vols[d]
-                cum_log_return += daily_drifts[d] + z * scaled_vol
-
-                if has_jumps:
-                    for e in jump_spec:
-                        if rng.random() < e.daily_intensity:
-                            u1 = max(1e-12, rng.random())
-                            u2 = rng.random()
-                            z_j = math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2)
-                            cum_log_return += e.mean_log_jump + z_j * e.std_log_jump
-
-                paths[s, d] = cum_log_return
+                sigma *= k
+        # Match the TS inverse-CDF bounds. An unbounded log Student-t
+        # innovation has no finite arithmetic price mean.
+        z = np.clip(rng.standard_t(nu, n_samples), -50., 50.)
+        if nu > 2:
+            z *= math.sqrt((nu - 2) / nu)
+        residual = (means[regimes] - mean + stds[regimes] * z) / vol if vol > 0 else z
+        paths[:, d] = drift * drift_scale - compensation + sigma * residual
+        for event in jump_spec or []:
+            jump = rng.random(n_samples) < event.daily_intensity
+            paths[jump, d] += rng.normal(event.mean_log_jump, event.std_log_jump, int(jump.sum()))
+    np.cumsum(paths, axis=1, out=paths)
 
     prev_width_cents = 0
     for d in range(1, days + 1):
         day_idx = d - 1
         state_weights = regime_weights_per_day[day_idx]
 
-        mu_n = float(np.sum(daily_drifts[:d]))
-        sigma_n = math.sqrt(float(np.sum(daily_vols[:d] ** 2)))
-
+        sigma_n = float(np.std(paths[:, day_idx]))
         prices = current_price * np.exp(paths[:, day_idx])
         prices_sorted = np.sort(prices)
 
         p5_idx = max(0, int(n_samples * 0.05))
-        p50_idx = int(n_samples * 0.5)
         p95_idx = min(n_samples - 1, int(np.ceil(n_samples * 0.95)) - 1)
 
         lower_bound = float(prices_sorted[p5_idx])
         upper_bound = float(prices_sorted[p95_idx])
 
-        expected_price = current_price * math.exp(mu_n)
+        expected_price = float(prices.mean())
 
         # Apply uncertainty CI scale by symmetrically widening around the
         # empirical CI midpoint. Scaling from expected_price can shrink one
@@ -194,7 +127,7 @@ def compute_trajectory(
         )
         prev_width_cents = upper_cents - lower_cents
 
-        p_up = student_t_survival(current_price, current_price, mu_n, sigma_n, nu)
+        p_up = float(np.mean(prices > current_price))
 
         ret = (expected_price - current_price) / current_price
         cumulative_return = f"{(ret * 100):+.1f}%"
@@ -216,6 +149,8 @@ def compute_trajectory(
                 cumulative_return=cumulative_return,
                 regime=regime,
                 sigma_n=sigma_n,
+                median_price=float(np.median(prices)),
+                terminal_prices=tuple(prices.tolist()) if d == days else (),
             )
         )
 

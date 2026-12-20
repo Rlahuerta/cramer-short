@@ -40,6 +40,8 @@ def test_walk_forward_live_btc_policy_uses_trajectory_p_up_by_default_but_preser
     observed_use_empirical_up_rates: list[bool] = []
 
     def fake_compute_window_forecast(window_prices, **kwargs):
+        assert len(window_prices) == 252
+        assert kwargs["use_start_mixture"] is True
         observed_use_empirical_up_rates.append(kwargs["use_empirical_up_rates"])
         current_price = float(window_prices[-1])
         return {
@@ -84,6 +86,7 @@ def test_btc_live_short_horizon_policy_wires_ts_knobs_and_improves_shortest_hori
             horizon=horizon,
             warmup=120,
             stride=5,
+            random_state=42,
         )
         tuned = walk_forward(
             prices,
@@ -91,6 +94,7 @@ def test_btc_live_short_horizon_policy_wires_ts_knobs_and_improves_shortest_hori
             horizon=horizon,
             warmup=120,
             stride=5,
+            random_state=42,
             use_live_btc_short_horizon_policy=True,
         )
 
@@ -144,6 +148,7 @@ def test_btc_live_short_horizon_policy_never_reruns_at_14d():
             horizon=horizon,
             warmup=120,
             stride=5,
+            random_state=42,
             use_live_btc_short_horizon_policy=True,
         )
         rerun_rates[horizon] = (

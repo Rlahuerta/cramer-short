@@ -13,7 +13,6 @@ from research.models.markov import (
     FORECAST_LAB_MARKOV_PARAMETER_DEFAULTS,
     resolve_forecast_lab_markov_parameter_defaults,
 )
-from research.models.trajectory import student_t_survival
 from research.utils.forecast_lab_runtime_defaults import (
     create_forecast_lab_asset_scoped_runtime_defaults,
     resolve_forecast_lab_runtime_asset_scope_for_ticker,
@@ -260,6 +259,7 @@ def test_walk_forward_break_rerun_keeps_full_window_spread(monkeypatch, use_empi
         price = window_prices[-1]
         return {
             "p_up": 0.55 if full_window else 0.7,
+            "terminal_prices": [price * v for v in (.90, .96, 1., 1.04, 1.10)],
             "predicted_return": 0.0 if full_window else 0.05,
             "median_price": price if full_window else price * 1.05,
             "sigma_n": 0.05 if full_window else 0.01,
@@ -302,10 +302,8 @@ def test_walk_forward_break_rerun_keeps_full_window_spread(monkeypatch, use_empi
         # Empirical up-rates are not read off the distribution, so the rerun's stays.
         assert step.predicted_prob == pytest.approx(0.7)
     else:
-        assert step.predicted_prob == pytest.approx(
-            student_t_survival(price, price, math.log(1.05), 0.05)
-        )
-        assert step.predicted_prob < 0.9  # the rerun's sigma (0.01) would give ~1.0
+        # After re-centring, exactly four of the original five prices exceed spot.
+        assert step.predicted_prob == pytest.approx(.8)
 
 
 def test_walk_forward_sol_and_hype_runtime_scopes_produce_steps():

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { computeMarkovDistribution } from '../markov-distribution.js';
 import { sliceCrossAssetReturnsToOrigin, walkForward, type WalkForwardConfig } from './walk-forward.js';
 
@@ -306,4 +306,26 @@ describe('walk-forward anchor horizon experiments', () => {
     expect(probs(byDefault)).toEqual(probs(rescaled));
     expect(probs(withinTolerance)).toEqual(probs(unscaled));
   });
+});
+
+it('reuses an identical HMM fit across horizons and refits when a training return changes', async () => {
+  const hmm = await import('../hmm.js');
+  const fit = spyOn(hmm, 'baumWelch');
+  try {
+    const prices = Array.from({ length: 85 }, (_, i) => 200 + Math.sin(0.113 * i) + 0.02 * i);
+    const config = { ticker: 'SPY', prices, warmup: 81, stride: 10, randomState: 42 };
+    const first = await walkForward({ ...config, horizon: 1 });
+    expect(first.errors).toEqual([]);
+    const fits = fit.mock.calls.length;
+    expect(fits).toBeGreaterThan(0);
+    const second = await walkForward({ ...config, horizon: 2 });
+    expect(second.errors).toEqual([]);
+    expect(fit.mock.calls.length).toBe(fits);
+    prices[30] += 1;
+    const revised = await walkForward({ ...config, horizon: 1 });
+    expect(revised.errors).toEqual([]);
+    expect(fit.mock.calls.length).toBeGreaterThan(fits);
+  } finally {
+    fit.mockRestore();
+  }
 });

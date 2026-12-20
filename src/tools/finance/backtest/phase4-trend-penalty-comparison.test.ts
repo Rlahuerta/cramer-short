@@ -17,6 +17,7 @@ describe('phase4-trend-penalty-comparison', () => {
   // (2026-11-23), coverage 0.995 and accuracy 0.6499; with the 0.5 forecast drift shrink, coverage 0.990 and
   // accuracy 0.6472, and the break-context RC point rests on 2 steps (was 3); with the 1.05 forecast volatility scale
   // (2026-11-26), accuracy 0.6460 at the same coverage.
+  // Symmetric transition prior and origin-conditioned calibration leave one covered break step.
   integrationIt('reproduces the verified Phase 4 headline metrics on the fixture universe', async () => {
     const artifact = await runComparison();
 
@@ -26,14 +27,14 @@ describe('phase4-trend-penalty-comparison', () => {
     expect(artifact.delta.changedBreakChopCount).toBe(0);
     expect(artifact.delta.changedBreakTrendingCount).toBe(0);
 
-    expect(artifact.baseline.overallRC.find(point => point.threshold === 0.2)?.accuracy).toBeCloseTo(0.6459627329192547, 6);
-    expect(artifact.baseline.overallRC.find(point => point.threshold === 0.2)?.coverage).toBeCloseTo(0.9901515151515151, 6);
-    expect(artifact.experiment.overallRC.find(point => point.threshold === 0.2)?.accuracy).toBeCloseTo(0.6459627329192547, 6);
-    expect(artifact.experiment.overallRC.find(point => point.threshold === 0.2)?.coverage).toBeCloseTo(0.9901515151515151, 6);
+    expect(artifact.baseline.overallRC.find(point => point.threshold === 0.2)?.accuracy).toBeCloseTo(0.6449843260188087, 6);
+    expect(artifact.baseline.overallRC.find(point => point.threshold === 0.2)?.coverage).toBeCloseTo(0.9893939393939394, 6);
+    expect(artifact.experiment.overallRC.find(point => point.threshold === 0.2)?.accuracy).toBeCloseTo(0.6449843260188087, 6);
+    expect(artifact.experiment.overallRC.find(point => point.threshold === 0.2)?.coverage).toBeCloseTo(0.9893939393939394, 6);
 
-    expect(artifact.baseline.breakContextRC.find(point => point.threshold === 0.3)?.accuracy).toBeCloseTo(0.5, 6);
-    expect(artifact.baseline.breakContextRC.find(point => point.threshold === 0.3)?.coverage).toBeCloseTo(0.16666666666666666, 6);
-    expect(artifact.experiment.breakContextRC.find(point => point.threshold === 0.3)?.accuracy).toBeCloseTo(0.5, 6);
-    expect(artifact.experiment.breakContextRC.find(point => point.threshold === 0.3)?.coverage).toBeCloseTo(0.16666666666666666, 6);
+    expect(artifact.baseline.breakContextRC.find(point => point.threshold === 0.3)?.accuracy).toBeCloseTo(1, 6);
+    expect(artifact.baseline.breakContextRC.find(point => point.threshold === 0.3)?.coverage).toBeCloseTo(1 / 12, 6);
+    expect(artifact.experiment.breakContextRC.find(point => point.threshold === 0.3)?.accuracy).toBeCloseTo(1, 6);
+    expect(artifact.experiment.breakContextRC.find(point => point.threshold === 0.3)?.coverage).toBeCloseTo(1 / 12, 6);
   }, 480_000);
 });

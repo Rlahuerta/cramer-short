@@ -2,14 +2,8 @@
 
 Mirrors ``src/tools/finance/jump-diffusion.ts``. Pure math, no I/O.
 
-The Merton (1976) jump-diffusion model adds a compound Poisson term to GBM::
-
-    dS_t / S_t = (μ − λ·κ) dt + σ dW_t + (J − 1) dN_t
-
-with ``log(J) ~ N(μ_J, σ_J²)`` and ``κ = exp(μ_J + σ_J²/2) − 1`` the
-expected percentage jump.  ``λ·κ`` is the **drift compensator** that keeps
-``E[dS/S] = μ dt``; without it, the simulated drift is biased by the
-expected jump impact.
+Each independent event has daily probability q and a lognormal multiplier J.
+The exact log drift offset is log(1 + q * (E[J] - 1)).
 """
 
 from __future__ import annotations
@@ -80,7 +74,7 @@ class JumpEventSpec:
     """A single Polymarket-implied jump event in physical measure."""
 
     id: str
-    daily_intensity: float  # λ_e per day (already Q→P-converted, capped at 0.95)
+    daily_intensity: float  # Daily Bernoulli probability, capped at 0.95
     mean_log_jump: float
     std_log_jump: float
     jump_direction: JumpDirection = "unknown"  # P2a — provenance only
@@ -126,7 +120,10 @@ def build_jump_event_spec(
         volatility=volatility_annual,
         days_to_expiry=horizon_days,
     )
-    daily_intensity = polymarket_prob_to_hazard(p_physical, horizon_days)
+    # Independent daily Bernoulli draws satisfy (1 - q)^days = 1 - p before the cap.
+    daily_intensity = 0.95 if p_physical >= 1 else min(
+        0.95, -math.expm1(math.log1p(-p_physical) / max(1, horizon_days))
+    )
     return JumpEventSpec(
         id=id,
         daily_intensity=daily_intensity,
@@ -137,15 +134,15 @@ def build_jump_event_spec(
 
 
 def jump_drift_compensator(events: Iterable[JumpEventSpec]) -> float:
-    """Daily Merton drift compensator ``Σ_e λ_e · (exp(μ_J,e + σ_J,e²/2) − 1)``.
+    """Exact log drift offset for independent daily Bernoulli jumps.
 
     Subtract from ``μ_t·Δt`` (Δt = 1 day) so the post-jump expected return
     remains equal to ``μ_t``.
     """
     total = 0.0
     for e in events:
-        kappa = math.exp(e.mean_log_jump + (e.std_log_jump ** 2) / 2.0) - 1.0
-        total += e.daily_intensity * kappa
+        kappa = math.expm1(e.mean_log_jump + (e.std_log_jump ** 2) / 2.0)
+        total += math.log1p(e.daily_intensity * kappa)
     return total
 
 

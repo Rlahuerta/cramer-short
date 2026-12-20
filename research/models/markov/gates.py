@@ -66,9 +66,8 @@ def should_emit_context_only_canonical(
     crypto_short_horizon = asset_type == "crypto" and horizon <= 14
     validation_unavailable = not _is_finite_number(out_of_sample_r2)
     supportive_anchors = anchor_quality == "good" and trusted_anchors >= 2
-    fit_supportive = goodness_of_fit_passes if goodness_of_fit_passes is not None else True
 
-    return crypto_short_horizon and validation_unavailable and supportive_anchors and fit_supportive
+    return crypto_short_horizon and validation_unavailable and supportive_anchors
 
 
 def cap_btc_short_horizon_confidence(

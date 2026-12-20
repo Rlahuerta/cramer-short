@@ -62,6 +62,12 @@ def _winsorize(values: np.ndarray, n_sigma: float = 3.0) -> np.ndarray:
     return np.clip(values, lo, hi)
 
 
+def compute_start_state_mixture(states: list[RegimeState]) -> dict[RegimeState, float]:
+    """Mirror the live BTC smoothed posterior on the five most recent states."""
+    recent = states[-5:]
+    return {s: (recent.count(s) + 0.5) / (len(recent) + 1.5) for s in REGIME_STATES}
+
+
 def compute_regime_up_rates(
     regime_seq: list[RegimeState],
     log_returns: np.ndarray | list[float],
@@ -76,11 +82,7 @@ def compute_regime_up_rates(
     following each regime — much more accurate than a lossy
     regime → mean return → Student-t survival mapping.
 
-    The result can be combined with the n-step transition probabilities to
-    obtain:
-
-    .. math::
-        P(up) = \\sum_{s} P(regime_s\\ at\\ horizon) \\times P(up\\ |\\ regime_s)
+    Average the rates using the current regime posterior.
 
     Parameters
     ----------
@@ -116,8 +118,8 @@ def compute_regime_up_rates(
     >>> regimes = ["bull", "bull", "bear", "sideways", "bull"]
     >>> log_returns = np.array([0.01, 0.02, -0.01, 0.00, 0.015])
     >>> rates = compute_regime_up_rates(regimes, log_returns, horizon=2)
-    >>> rates["bull"]  # first bull at i=0 -> cum = 0.01+0.02 = 0.03 > 0 -> up
-    1.0
+    >>> rates["bull"]  # the two complete forward windows sum to 0 and -0.01
+    0.0
     """
     log_ret = np.asarray(log_returns, dtype=float)
     max_start = min(len(regime_seq), len(log_ret)) - horizon

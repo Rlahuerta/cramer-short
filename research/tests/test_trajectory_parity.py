@@ -317,7 +317,7 @@ def test_compute_scenario_probabilities_exposes_ts_alias_keys():
     assert scenarios["buckets"][0]["priceRange"] == scenarios["buckets"][0]["range"]
 
 
-def test_compute_trajectory_keeps_analytical_mean_under_empirical_vol_floor():
+def test_compute_trajectory_reports_price_mean_under_empirical_vol_floor():
     P = np.eye(3)
     regime_stats = {
         "bull": RegimeStats(mean_return=0.01, std_return=0.02),
@@ -330,10 +330,10 @@ def test_compute_trajectory_keeps_analytical_mean_under_empirical_vol_floor():
         P,
         regime_stats,
         "bull",
-        empirical_daily_vol=0.5,
+        empirical_daily_vol=0.5, random_state=7,
         n_samples=200,
     )
-    assert trajectory[0].expected_price == pytest.approx(round(100.0 * math.exp(0.01), 2))
+    assert trajectory[0].expected_price > trajectory[0].median_price
 
 
 def test_compute_trajectory_treats_hmm_override_drift_as_per_day_quantity():
@@ -349,7 +349,7 @@ def test_compute_trajectory_treats_hmm_override_drift_as_per_day_quantity():
         P,
         regime_stats,
         "bull",
-        hmm_override={"drift": 0.01, "vol": 0.001, "weight": 1.0},
+        hmm_override={"drift": 0.01, "vol": 0.0, "weight": 1.0},
         n_samples=200,
     )
 
@@ -444,11 +444,11 @@ def test_compute_trajectory_ci_widens_a_narrowed_day_about_its_own_midpoint():
 
     widths = _widths(traj)
     assert all(b >= a - 1e-9 for a, b in zip(widths, widths[1:]))
-    day12, day13 = traj[11], traj[12]
-    assert (day12.lower_bound, day12.upper_bound) == (83.51, 119.7)  # unaffected day
-    assert (day13.lower_bound + day13.upper_bound) / 2 == pytest.approx((83.09 + 118.86) / 2, abs=1e-9)
-    assert day13.lower_bound < 83.09 and day13.upper_bound > 118.86
-    assert day13.upper_bound < day12.upper_bound  # not the old per-bound "never retreat" clamp
+    # Replay the exact raw pair directly, independently of the RNG stream.
+    lower, upper = widen_band_to_width(8309, 11886, 11970 - 8351)
+    assert upper - lower == 11970 - 8351
+    assert abs(lower + upper - (8309 + 11886)) <= 1
+    assert lower < 8309 and 11886 < upper < 11970
 
 
 def test_compute_trajectory_ci_guard_does_not_pin_bounds_in_a_drifting_regime():
@@ -712,16 +712,16 @@ def test_interpolate_distribution_seed_makes_bounds_reproducible():
     assert [p["probability"] for p in a] == [p["probability"] for p in c]
 
 
-def test_compute_trajectory_sigma_n_reproduces_p_up():
-    # walk_forward re-centres this Student-t on a rerun's median to read P(up).
-    P, regime_stats = _make_fixture()
-    current = 100.0
-    traj = compute_trajectory(current, 7, P, regime_stats, "bull", n_samples=500)
-    for pt in traj:
-        mu_n = math.log(pt.expected_price / current)
-        assert student_t_survival(current, current, mu_n, pt.sigma_n) == pytest.approx(
-            pt.p_up, abs=2e-3
-        )
+def test_trajectory_summaries_match_the_same_sample():
+    stats = {s: RegimeStats(.01, .02) for s in ('bull', 'bear', 'sideways')}
+    point = compute_trajectory(100, 1, np.eye(3), stats, 'bull', n_samples=500, random_state=17)[0]
+    rng = np.random.default_rng(17)
+    rng.choice(3, size=500, p=[1, 0, 0])
+    rng.random((500, 1))
+    log_returns = .01 + .02 * 1.05 * rng.standard_t(5, 500) * math.sqrt(3/5)
+    assert point.expected_price == round(float(100 * np.mean(np.exp(log_returns))), 2)
+    assert point.sigma_n == pytest.approx(float(log_returns.std()))
+    assert point.p_up == pytest.approx(float(np.mean(log_returns > 0)))
 
 
 # --- Forecast drift scale (mirrors confidence-intervals.ts / FORECAST_DRIFT_SHRINK) ---
@@ -747,7 +747,8 @@ def test_trajectory_drift_scale_scales_expected_log_price():
         return compute_trajectory(1e6, 10, _DRIFT_P, _DRIFT_STATS, "bull", 0.001, n_samples=200,
                                   hmm_override=_DRIFT_HMM, random_state=3, drift_scale=scale)
     full, half = run(1.0), run(0.5)
-    assert math.log(half[-1].expected_price / 1e6) == pytest.approx(0.5 * math.log(full[-1].expected_price / 1e6), abs=1e-7)
+    drift = compute_horizon_drift_vol(10, _DRIFT_P, _DRIFT_STATS, 'bull', .001, None, _DRIFT_HMM)['mu_n']
+    assert math.log(half[-1].expected_price / full[-1].expected_price) == pytest.approx(-.5 * drift, abs=1e-7)
 
 
 def test_distribution_drift_scale_centres_on_scaled_drift():
@@ -779,7 +780,5 @@ class TestForecastVolScale:
         assert _compute_horizon_drift_vol(9, self.P, flat, "bull")["sigma_n"] == pytest.approx(0.02 * 3 * 1.05, abs=1e-12)
 
     def test_trajectory_is_widened_by_the_same_factor(self):
-        from research.models.trajectory.distributions import student_t_survival
-        traj = compute_trajectory(100.0, 9, self.P, self.FLAT, "bull", n_samples=200, nu=5, random_state=1)
-        expected = student_t_survival(100.0, 100.0, 9 * 0.003, 0.02 * 3 * 1.05, 5)
-        assert traj[8].p_up == pytest.approx(expected, abs=5e-4)
+        traj = compute_trajectory(100.0, 9, self.P, self.FLAT, "bull", n_samples=40000, nu=5, random_state=1)
+        assert traj[8].sigma_n == pytest.approx(.02 * 3 * 1.05, abs=.001)

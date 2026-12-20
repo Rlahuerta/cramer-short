@@ -75,7 +75,7 @@ def test_compensator_empty():
 def test_compensator_single_event():
     e = JumpEventSpec(id="x", daily_intensity=0.01, mean_log_jump=-0.05, std_log_jump=0.03)
     expected = 0.01 * (math.exp(-0.05 + 0.03 * 0.03 / 2) - 1)
-    assert jump_drift_compensator([e]) == pytest.approx(expected, abs=1e-14)
+    assert jump_drift_compensator([e]) == pytest.approx(math.log1p(expected), abs=1e-14)
 
 
 def test_compensator_additive():
@@ -117,3 +117,9 @@ def test_build_spec_zero_prob():
         id="mkt-2",
     )
     assert spec.daily_intensity == 0.0
+
+
+@pytest.mark.parametrize("days", [1, 2, 10])
+def test_daily_jump_probability_recovers_settlement_probability(days):
+    spec = build_jump_event_spec(.5, days, .05, .05, .2, JUMP_DEFAULTS["equity"], "even")
+    assert 1 - (1 - spec.daily_intensity)**days == pytest.approx(.5)

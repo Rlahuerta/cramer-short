@@ -190,8 +190,10 @@ def interpolate_distribution(
             source = "markov"
 
         samples = sorted(ci_samples[price])
-        lo = samples[math.floor(0.05 * len(samples))]
-        hi = samples[math.floor(0.95 * len(samples))]
+        lo = hi = probability
+        if samples:
+            lo += (1 - anchor_weight) * (samples[math.floor(.05 * len(samples))] - markov_est)
+            hi += (1 - anchor_weight) * (samples[math.floor(.95 * len(samples))] - markov_est)
         half_width = (hi - lo) / 2
         center = (hi + lo) / 2
         widened_lo = max(0.0, center - half_width * ci_width_multiplier)
@@ -219,6 +221,11 @@ def interpolate_distribution(
         # calibration shifts it (keeping the pooled value) instead of recomputing it.
         if point["source"] == "markov" and abs(value - point["probability"]) > 1e-9:
             point["source"] = "blend"
+        # Move the sensitivity band with the pooled estimate at this strike.
+        below = max(0., point["probability"] - point["lowerBound"])
+        above = max(0., point["upperBound"] - point["probability"])
+        point["lowerBound"] = max(0., value - below)
+        point["upperBound"] = min(1., value + above)
         point["probability"] = value
 
     return raw_points

@@ -380,11 +380,11 @@ describe('hybrid break fallback', () => {
     // not run in any tier until integrationIt cases in ordinary test files joined test:integration.
     // Refreshed 2026-11-23: the 400-iteration return-HMM budget, then the HMM on log returns, move the Brier delta
     // to ~-2.8e-7; the 0.5 forecast drift shrink moves it to ~+6.4e-6; the 1.05 forecast volatility scale (2026-11-26)
-    // to ~+6.0e-6.
+    // to ~+6.0e-6. Origin-conditioned calibration and path variance move it to ~+1.3e-6.
     const bestHybrid = artifact.candidates.find(candidate => candidate.candidateId === 'HYB_L025_M050_H075_lambda025');
     expect(bestHybrid).toBeDefined();
     expect(bestHybrid!.deltaVsBaseline.breakTrendingDirectionalAccuracy).toBeCloseTo(0, 10);
-    expect(bestHybrid!.deltaVsBaseline.overallBrier).toBeCloseTo(0.000006026506405021337, 10);
+    expect(bestHybrid!.deltaVsBaseline.overallBrier).toBeCloseTo(0.0000013170245060922792, 10);
     expect(bestHybrid!.passesThresholds).toBe(false);
     expect(bestHybrid!.failureReasons.some(reason => reason.includes('break+trending gain'))).toBe(true);
 

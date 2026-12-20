@@ -53,6 +53,7 @@ def compute_action_signal(
     recent_vol: float | None = None,
     scenarios: dict | None = None,
     asset_type: Literal["etf", "equity", "crypto", "commodity"] | None = None,
+    action_threshold_scale: float = 1.0,
 ) -> dict:
     """Compute action signal with recommendation and confidence."""
     from research.models.trajectory import interpolate_survival
@@ -118,6 +119,8 @@ def compute_action_signal(
         action_buy_thr = 0.003 if horizon <= 7 else 0.005 if horizon <= 30 else 0.008
         action_sell_thr = 0.002 if horizon <= 7 else 0.003 if horizon <= 30 else 0.005
 
+    action_buy_thr *= action_threshold_scale
+    action_sell_thr *= action_threshold_scale
     if expected_return > action_buy_thr:
         recommendation: ActionRecommendation = "BUY"
     elif expected_return < -action_sell_thr:
@@ -147,12 +150,12 @@ def compute_action_signal(
         down_scenarios = sum(float(bucket.get("probability", 0.0)) for bucket in buckets[0:2])
 
         if recommendation == "BUY":
-            if scenario_p_up < 0.45 and risk_reward_ratio < 1:
+            if scenario_p_up < 0.45:
                 recommendation = "HOLD"
             elif down_scenarios > up_scenarios + 0.05:
                 recommendation = "HOLD"
         elif recommendation == "SELL":
-            if scenario_p_up > 0.55 and risk_reward_ratio > 1:
+            if scenario_p_up > 0.55:
                 recommendation = "HOLD"
             elif up_scenarios > down_scenarios + 0.05:
                 recommendation = "HOLD"

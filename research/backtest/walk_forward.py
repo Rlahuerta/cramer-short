@@ -26,15 +26,12 @@ produce comparable results on the same price fixtures.
 
 from __future__ import annotations
 
-import math
-
 from research.backtest._config import BacktestStep, WalkForwardResult
 from research.backtest._window_forecaster import compute_window_forecast
 from research.models.markov import (
     get_btc_short_horizon_live_policy,
     resolve_forecast_lab_markov_parameter_defaults,
 )
-from research.models.trajectory import student_t_survival
 from research.models.transition_entropy import EntropyZScoreTracker, entropy_z_to_ci_scale
 from research.utils.forecast_lab_runtime_defaults import (
     forecast_lab_runtime_asset_scope,
@@ -208,7 +205,9 @@ def walk_forward(
                 current_price_i = prices[start_i]
                 realised_price_i = prices[start_i + horizon]
                 realised_return_i = (realised_price_i - current_price_i) / current_price_i
-                window_prices_i = prices[start_i - effective["warmup"] : start_i + 1]
+                # A live BTC history limit counts closes, while ordinary warmup counts returns.
+                window_start = start_i - effective["warmup"] + int(btc_live_policy is not None)
+                window_prices_i = prices[window_start : start_i + 1]
 
                 wf_i = compute_window_forecast(
                     window_prices_i,
@@ -228,6 +227,7 @@ def walk_forward(
                     use_meta_regime=use_meta_regime,
                     use_conditional_transitions=use_conditional_transitions,
                     use_path_integrated_drift=use_path_integrated_drift,
+                    use_start_mixture=btc_live_policy is not None and horizon <= 14,
                 )
 
                 original_structural_break_detected = bool(wf_i["original_break_result"]["detected"])
@@ -259,6 +259,7 @@ def walk_forward(
                         use_meta_regime=use_meta_regime,
                         use_conditional_transitions=use_conditional_transitions,
                         use_path_integrated_drift=use_path_integrated_drift,
+                        use_start_mixture=btc_live_policy is not None and horizon <= 14,
                     )
                     # The short window moves the location, but a sigma fitted on ~60
                     # returns is too narrow. Mirrors keepFullWindowSpread(): keep the
@@ -267,12 +268,10 @@ def walk_forward(
                     wf_i["ci_lower"] = full_window_wf["ci_lower"] * scale
                     wf_i["ci_upper"] = full_window_wf["ci_upper"] * scale
                     if not effective_use_empirical_up_rates:
-                        wf_i["p_up"] = student_t_survival(
-                            current_price_i,
-                            current_price_i,
-                            math.log(wf_i["median_price"] / current_price_i),
-                            full_window_wf["sigma_n"],
-                        )
+                        # Preserve the simulated shape, including asymmetric tails.
+                        samples = full_window_wf["terminal_prices"]
+                        wf_i["p_up"] = sum(p * scale > current_price_i for p in samples) / len(samples)
+                        wf_i["predicted_return"] = (sum(samples) / len(samples)) * scale / current_price_i - 1
                     wf_i["break_rerun_triggered"] = True
 
                 break_result = wf_i["break_result"]
