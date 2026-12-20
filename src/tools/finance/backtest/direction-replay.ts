@@ -17,7 +17,8 @@ export function schedule(series: Series, horizons: number[], width: number, star
   if (dates.length !== closes.length || !Number.isInteger(width) || width < 1 ||
       !Number.isInteger(start) || start < width - 1 || new Set(horizons).size !== horizons.length ||
       !horizons.length || horizons.some(h => !Number.isInteger(h) || h < 1) ||
-      dates.some((d, i) => !Number.isFinite(Date.parse(d)) || (i > 0 && dates[i - 1] >= d)) ||
+      dates.some((d, i) => !Number.isFinite(Date.parse(d)) || new Date(d).toISOString().slice(0, 10) !== d ||
+        (i > 0 && dates[i - 1] >= d)) ||
       closes.some(p => !Number.isFinite(p) || p <= 0)) throw new Error('Invalid price calendar or schedule');
   return horizons.flatMap(h => {
     const rows = [];

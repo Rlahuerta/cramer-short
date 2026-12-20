@@ -102,6 +102,39 @@ export function breakMatrix(states: RegimeState[], policy?: 'frequency' | 'refit
   return REGIME_STATES.map(() => [...rates]);
 }
 
+function sparseEnvironment(pairs: number): boolean {
+  const { transitionMinObservations } = resolveForecastLabMarkovParameterDefaults();
+  return pairs * 2 < Math.max(2, Math.trunc(transitionMinObservations));
+}
+
+/** Match the selected sample, excluding the terminal state and all prior mass. */
+export function transitionSample(states: RegimeState[], decay: number, environment?: string[]) {
+  let origins = states.slice(0, -1);
+  let branch = 'ordinary';
+  if (environment) {
+    const subset = origins.filter((_,i) => environment[i] === environment.at(-1));
+    if (sparseEnvironment(subset.length)) {
+      branch = states.length < resolveForecastLabMarkovParameterDefaults().transitionMinObservations
+        ? 'short' : 'pooled';
+    } else {
+      origins = subset;
+      branch = 'conditional';
+    }
+  }
+  const mass = REGIME_STATES.map(() => 0);
+  origins.forEach((state,i) => { mass[STATE_INDEX[state]] += decay ** (origins.length-1-i); });
+  return { branch, mass };
+}
+
+/** Rank-one control. Each row is the next-state marginal under the training origins. */
+export function marginalMatrix(matrix: TransitionMatrix, mass: readonly number[]): TransitionMatrix {
+  const total = mass.reduce((a,b) => a+b, 0);
+  if (!total) return matrix.map(row => [...row]);
+  const marginal = REGIME_STATES.map((_,j) =>
+    matrix.reduce((sum,row,i) => sum + mass[i]*row[j], 0) / total);
+  return matrix.map(() => [...marginal]);
+}
+
 export function estimateConditionalTransitionMatrices(
   regimeSequence: RegimeState[],
   environmentSequence: string[],
@@ -115,9 +148,6 @@ export function estimateConditionalTransitionMatrices(
   const pooled = regimeSequence.length >= 2
     ? estimateTransitionMatrix(regimeSequence, alpha, undefined, decayRate)
     : buildDefaultMatrix();
-  const defaults = resolveForecastLabMarkovParameterDefaults();
-  const sparseObservationCount = Math.max(2, Math.trunc(defaults.transitionMinObservations));
-
   const pairsByEnv: Record<string, Array<[RegimeState, RegimeState]>> = {};
   for (const env of environmentSequence) {
     pairsByEnv[env] = [];
@@ -132,7 +162,7 @@ export function estimateConditionalTransitionMatrices(
   for (const [env, envPairs] of Object.entries(pairsByEnv)) {
     // Sparse gate unchanged: a pair used to occupy two entries in the old
     // flattened state sequence.
-    matrices[env] = envPairs.length * 2 < sparseObservationCount
+    matrices[env] = sparseEnvironment(envPairs.length)
       ? pooled
       : estimateTransitionMatrixFromPairs(envPairs, alpha, decayRate);
   }

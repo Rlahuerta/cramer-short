@@ -152,6 +152,8 @@ import {
   estimateConditionalTransitionMatrices,
   estimateForecastTransitionMatrix,
   estimateTransitionMatrix,
+  marginalMatrix,
+  transitionSample,
   matMul,
   matPow,
   normalizeRows,
@@ -3187,8 +3189,18 @@ function assertPositiveFinitePrices(currentPrice: number, historicalPrices: read
   }
 }
 
+interface MatrixTrace {
+  observations: number;
+  branch: string;
+  mass: number[];
+  before: TransitionMatrix;
+  after: TransitionMatrix;
+  changed: boolean;
+}
+
 /** Per-fit audit data, never included in the live tool response. */
 export interface MarkovFitTrace {
+  transitions?: MatrixTrace[];
   closes: number;
   mature: number;
   posterior: number[];
@@ -3196,6 +3208,7 @@ export interface MarkovFitTrace {
   center: number;
   raw: number;
   floorShift: number;
+  pUpFloor: number;
   calibrated: number;
   decision: number;
   mean: number;
@@ -3220,6 +3233,7 @@ export async function computeMarkovDistribution(params: {
   onFit?: (trace: MarkovFitTrace) => void;
   gain?: ReplayOptions['gain'];
   nonBtcBreak?: ReplayOptions['nonBtcBreak'];
+  marginalTransitions?: boolean;
   /** The walk-forward engine can reuse the same training fit across forecast horizons. */
   fitHmm?: typeof baumWelch;
   ticker: string;
@@ -3620,23 +3634,38 @@ export async function computeMarkovDistribution(params: {
   // Share the matrix selection rule between the forecast and each validation split.
   const metaRegimeTransitions = params.useMetaRegime === true && params.useConditionalTransitions === true;
   const estimatedP = estimateTransitionMatrix(regimeSeq, undefined, 30, effectiveTransitionDecay);
+  const transitions: MatrixTrace[] | undefined = params.marginalTransitions ? [] : undefined;
   const selectMatrix = (
     states: RegimeState[], simple: number[],
     change = detectStructuralBreak(states, effectiveBreakDivergenceThreshold, 0.1, effectiveTransitionDecay),
   ): TransitionMatrix => {
+    // Trace the final fit first, then each validation prefix in the order it is evaluated.
+    const selected = (before: TransitionMatrix, env?: string[], decay = 1): TransitionMatrix => {
+      if (!transitions) return before;
+      const sample = transitionSample(states, decay, env);
+      const branch = change.detected ? 'break' : !env && states.length < 30 ? 'short' : sample.branch;
+      const learned = branch !== 'break' && branch !== 'short';
+      const mass = learned ? sample.mass : [0,0,0];
+      const after = learned ? marginalMatrix(before, mass) : before;
+      const changed = before.some((row,i) => row.some((v,j) => Math.abs(v-after[i][j]) > 1e-12));
+      transitions.push({ observations: states.length, branch, mass, before, after, changed });
+      return after;
+    };
     if (change.detected) {
-      return breakFallbackCandidate
+      return selected(breakFallbackCandidate
         ? applyBreakFallbackCandidate(estimateTransitionMatrix(states, undefined, 30, effectiveTransitionDecay),
             change.divergence, breakFallbackCandidate, assetProfile.type)
-        : breakMatrix(states, isBtcTicker ? undefined : params.nonBtcBreak);
+        : breakMatrix(states, isBtcTicker ? undefined : params.nonBtcBreak));
     }
     if (metaRegimeTransitions) {
       const env = new MetaRegimeDetector().fit(simple);
       const matrices = estimateConditionalTransitionMatrices(states, env.environment_sequence, undefined, effectiveTransitionDecay);
-      return (env.current_environment && matrices[env.current_environment])
-        ?? estimateTransitionMatrix(states, undefined, 30, effectiveTransitionDecay);
+      const conditional = env.current_environment && matrices[env.current_environment];
+      return conditional
+        ? selected(conditional, env.environment_sequence, effectiveTransitionDecay)
+        : selected(estimateTransitionMatrix(states, undefined, 30, effectiveTransitionDecay), undefined, effectiveTransitionDecay);
     }
-    return estimateForecastTransitionMatrix(states);
+    return selected(estimateForecastTransitionMatrix(states));
   };
   let P = selectMatrix(regimeSeq, returns, breakResult);
 
@@ -4162,6 +4191,10 @@ export async function computeMarkovDistribution(params: {
     : undefined;
   const effectiveMixture = rndMixture ?? softBlendedMixture ?? mixture;
   const effectiveP = nudgedP ?? P;
+  if (transitions?.[0].changed && effectiveP.some(row =>
+    row.some((value,j) => Math.abs(value-effectiveP[0][j]) > 1e-12))) {
+    throw new Error('Transition-row dependence restored after marginalization');
+  }
   // Spectral gap of the matrix the anchor blend uses (after any Polymarket nudge), so the reported mix is the applied one.
   const rho = secondLargestEigenvalue(effectiveP);
   const mixWeight = computeMixingWeight(rho, horizon);
@@ -4646,9 +4679,10 @@ export async function computeMarkovDistribution(params: {
 
   if (params.onFit && actionTrace) {
     params.onFit({
+      ...(transitions ? { transitions } : {}),
       closes: historicalPrices.length, mature: Math.max(0, logReturns.length - horizon),
       posterior: stateWeightsForUp, rates: regimeUpRates, center: calibrationCenter, raw: rawPUp,
-      floorShift, calibrated: interpolateSurvival(distribution, currentPrice),
+      floorShift, pUpFloor, calibrated: interpolateSurvival(distribution, currentPrice),
       decision: interpolateSurvival(decisionDistribution, currentPrice), mean: actionSignal.expectedReturn,
       r2: r2os, breakDetected: breakResult.detected, action: actionTrace, recommendation: actionSignal.recommendation,
     });
@@ -4893,6 +4927,7 @@ Use trajectoryDays to control the number of days (1–30, default=horizon).
 
 type ToolInput = z.infer<typeof markovToolSpec.schema>;
 interface ReplayOptions {
+  marginalTransitions?: boolean;
   gain?: 'pooled' | 'half' | 'share';
   nonBtcBreak?: 'frequency' | 'refit';
   referenceTimeMs: number;
@@ -4907,6 +4942,9 @@ export const markovDistributionTool = new DynamicStructuredTool({
 
 /** Reuse the actual wrapper and all emission rules, with no price or market fetches. */
 export async function replayMarkovTool(input: ToolInput, options: ReplayOptions) {
+  if (options.marginalTransitions && (input.polymarketMarkets?.length || input.sentiment || options.gain || options.nonBtcBreak)) {
+    throw new Error('The marginal replay requires the unmodified price-only model');
+  }
   if (!input.historicalPrices || input.historicalPrices.length < 10) throw new Error('Insufficient replay history');
   if (!Number.isFinite(options.referenceTimeMs)) throw new Error('Missing replay time');
   const fits: MarkovFitTrace[] = [];
@@ -4956,6 +4994,7 @@ async function runMarkovTool(input: ToolInput, replay?: ReplayOptions & {
       onFit: replay?.onFit,
       gain: replay?.gain,
       nonBtcBreak: replay?.nonBtcBreak,
+      marginalTransitions: replay?.marginalTransitions,
       // BTC uses the xiphos-tuned forecast levers (verified by the walk-forward
       // benchmark). Spread first so explicit fields below still take precedence.
       ...(resolveForecastLabRuntimeAssetScopeForTicker(input.ticker) === 'btc'

@@ -583,3 +583,34 @@ it('uses only supplied state frequencies for the break intervention, preserving 
   rows[0][0] = 0;
   expect(rows[1][0]).toBe(.5);
 });
+
+describe('marginal transition replay', () => {
+  it('preserves the weighted next-state marginal without sharing rows', async () => {
+    const { marginalMatrix } = await import('./transition.js');
+    const t = [[.7,.1,.2],[.1,.4,.5],[.4,.4,.2]];
+    const rows = marginalMatrix(t, [1,.5,0]);
+    for (const row of rows) {
+      [.5,.2,.3].forEach((v,j) => expect(row[j]).toBeCloseTo(v,12));
+      expect(row.reduce((a,b) => a+b, 0)).toBeCloseTo(1,12);
+    }
+    rows[0][0] = 0;
+    expect(rows[1][0]).toBeCloseTo(.5,12);
+    expect(t[0][0]).toBe(.7);
+    expect(marginalMatrix(t,[0,0,0])).toEqual(t);
+  });
+
+  it('counts decayed eligible origins only and falls back on the actual pooled sample', async () => {
+    const { transitionSample } = await import('./transition.js');
+    const states: RegimeState[] = [...Array(20).fill('bull'), ...Array(20).fill('bear'), 'sideways'];
+    expect(transitionSample(states, 1).mass).toEqual([20,20,0]);
+    const env: string[] = states.map((_,i) => i % 2 ? 'low' : 'high');
+    const conditional = transitionSample(states, .5, env);
+    expect(conditional.branch).toBe('conditional');
+    expect(conditional.mass[1]).toBeCloseTo(2*(1-.5**10),12);
+    expect(conditional.mass[0]).toBeCloseTo(2*(1-.5**10)*.5**10,12);
+    env[40] = 'new';
+    const pooled = transitionSample(states, .5, env);
+    expect(pooled.branch).toBe('pooled');
+    expect(pooled.mass).toEqual(transitionSample(states, .5).mass);
+  });
+});
